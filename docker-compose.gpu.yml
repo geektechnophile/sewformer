@@ -12,12 +12,22 @@ services:
       args:
         # CUDA 12.4 build of torch 2.5.1 (matches the CPU image's versions).
         TORCH_INDEX_URL: https://download.pytorch.org/whl/cu124
+    # Separate tag so building the GPU image doesn't clobber the CPU one.
+    image: sewformer:gpu
     environment:
       SEWFORMER_DEVICE: cuda:0
+      # VRAM: the model is ~46M params (~184 MB FP32 weights; the 551 MB
+      # checkpoint file also contains Adam optimizer state, which inference
+      # discards). Batch-1 inference typically uses ~1-2 GB, so an 8 GB card
+      # has plenty of headroom. expandable_segments merely reduces allocator
+      # fragmentation over the service's lifetime.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              # Single-GPU host: reserve exactly one device. Change to
+              # `count: all` only on a multi-GPU machine.
+              count: 1
               capabilities: [gpu]

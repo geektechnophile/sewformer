@@ -51,9 +51,18 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec sewformer \
 ```
 
 The GPU override rebuilds with the CUDA 12.4 torch wheel, sets
-`SEWFORMER_DEVICE=cuda:0`, and reserves all host GPUs for the container.
+`SEWFORMER_DEVICE=cuda:0`, reserves one host GPU for the container, and
+tags the image `sewformer:gpu` (so it doesn't overwrite the CPU image).
 Note the first `--build` must download the larger CUDA wheels; subsequent
 builds reuse the layer cache.
+
+**VRAM sizing:** the model has ~46M parameters — about 184 MB of FP32
+weights. (The 551 MB checkpoint *file* looks bigger because it also
+stores Adam optimizer state, which inference discards.) The service
+processes one image at a time, so inference typically uses only ~1–2 GB
+of VRAM: an 8 GB card has comfortable headroom, and no FP16 or
+batch-size tuning is needed. You can confirm on the host with
+`nvidia-smi` while a prediction is running.
 
 ## Access from other services / the LAN
 
