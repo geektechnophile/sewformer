@@ -154,3 +154,49 @@ def test_checkpoint_resolution_order(tmp_path, monkeypatch):
     # explicit candidate beats everything
     cands = checkpoint_candidates(cfg, explicit="/somewhere/explicit.pth")
     assert cands[0] == "/somewhere/explicit.pth"
+
+
+def _tiny_specification():
+    def panel(translation, rotation, verts):
+        return {"translation": translation, "rotation": rotation, "vertices": verts,
+                "edges": [{"endpoints": [i, (i + 1) % len(verts)]} for i in range(len(verts))]}
+
+    panel_a = panel([0, 0, 0], [0, 0, 0], [[0, 0], [10, 0], [10, 10], [0, 10]])
+    panel_a["edges"][1]["curvature"] = [0.5, 0.2]
+    return {"pattern": {"panels": {
+                "A": panel_a,
+                "B": panel([20, 0, 0], [0, 90, 0], [[0, 0], [8, 0], [8, 8], [0, 8]])},
+            "stitches": [[{"panel": "A", "edge": 1}, {"panel": "B", "edge": 0}]],
+            "panel_order": ["A", "B"]}, "properties": {}}
+
+
+def test_mesh_tools_layout_mesh_and_exports():
+    import mesh_tools
+
+    spec = _tiny_specification()
+    layout = mesh_tools.layout_to_json(spec, offsets={"A": [2, 1]})
+    assert [p["name"] for p in layout["panels"]] == ["A", "B"]
+    assert layout["panels"][0]["bbox"][0] >= 0
+    assert len(layout["stitches"]) == 1
+
+    mesh = mesh_tools.build_mesh(spec)
+    assert mesh["stats"]["panels"] == 2
+    assert mesh["stats"]["faces"] > 0
+    assert mesh["stats"]["vertices"] == len(mesh["positions"])
+    # panel B is rotated 90 deg about Y: its extent goes into -Z
+    assert mesh["stats"]["bounds_min"][2] < 0
+
+    lay = mesh_tools.layout_panels(spec)
+    assert b"<svg" in mesh_tools.render_svg(spec, lay)
+    assert b"LWPOLYLINE" in mesh_tools.render_dxf(spec, lay)
+    assert mesh_tools.mesh_to_obj(mesh).count("\nv ") >= 2
+    assert mesh_tools.mesh_to_glb(mesh)[:4] == b"glTF"
+    assert mesh_tools.render_matplotlib(spec, lay, "pdf")[:4] == b"%PDF"
+
+
+def test_mesh_tools_textures():
+    import mesh_tools
+
+    for kind in ("solid", "checker", "stripes", "dots"):
+        png = mesh_tools.make_texture(kind, "#112233", "#aabbcc", 3)
+        assert png[:4] == b"\x89PNG" and len(png) > 100

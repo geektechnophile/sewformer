@@ -42,6 +42,10 @@ SEWFORMER_CKPT_HOST=/absolute/path/to/your/checkpoint.pth docker compose up -d
 
 Interactive API docs: <http://localhost:8000/docs>
 
+Retro web UI: <http://localhost:8000/ui/> (served by the same container; the
+browser needs internet for the Three.js CDN — see
+[CAPABILITIES.md](CAPABILITIES.md)).
+
 ## GPU variant
 
 ```bash

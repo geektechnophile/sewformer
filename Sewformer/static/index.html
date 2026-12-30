@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEWFORMER//CAD-90 — Garment Reconstruction Terminal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body data-tab="pipeline">
+<div class="cabinet">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">SEWFORMER<span class="amber">//</span>CAD-90</div>
+      <div class="brand-sub">GARMENT SEWING-PATTERN RECONSTRUCTION TERMINAL · REV 2.1</div>
+    </div>
+    <div class="lamps">
+      <div class="lamp"><span id="lampModel" class="led off"></span>MODEL</div>
+      <div class="lamp"><span id="lampDevice" class="led off"></span><span id="deviceName">DEVICE: —</span></div>
+      <div class="lamp"><span id="lampSmpl" class="led off"></span>SMPL BODY</div>
+      <div class="lamp clock" id="clock">--:--:--</div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="pipeline" class="active">PIPELINE</button>
+    <button data-tab="pattern">2D PATTERN</button>
+    <button data-tab="mesh3d">3D MESH</button>
+    <button data-tab="texture">TEXTURE LAB</button>
+    <button data-tab="shape">BODY SHAPE</button>
+    <button data-tab="pose">POSE CTRL</button>
+  </nav>
+
+  <main class="workbench">
+    <section class="stage">
+      <div id="view2dWrap" class="viewport">
+        <canvas id="patCanvas"></canvas>
+        <div class="vp-tag" id="tag2d">FLAT PATTERN — NO LAYOUT (RUN PREDICT)</div>
+        <div class="vp-hint">DRAG: PAN · WHEEL: ZOOM · DRAG PANEL: MOVE</div>
+      </div>
+      <div id="view3dWrap" class="viewport">
+        <div id="glContainer"></div>
+        <div class="vp-overlay">
+          <label><input type="checkbox" id="chkWire"> WIREFRAME</label>
+          <label><input type="checkbox" id="chkSpin"> TURNTABLE</label>
+          <label><input type="checkbox" id="chkBody" checked> BODY</label>
+          <label>HILITE
+            <select id="selHighlight"><option value="">— none —</option></select>
+          </label>
+        </div>
+        <div class="vp-tag" id="tag3d">3D VIEWPORT — NO MESH (RUN PREDICT)</div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="ctl-box">
+        <div class="ctl-title">▣ INPUT IMAGE</div>
+        <label class="file-btn">LOAD IMAGE<input type="file" id="fileInput" accept="image/*" hidden></label>
+        <span id="fileName" class="dim">no file loaded</span>
+        <button id="btnPredict" class="big-btn">▶ RUN PREDICTION</button>
+        <div id="jobLine" class="dim">job: —</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="pattern pipeline">
+        <div class="ctl-title">▣ 2D PATTERN — LAYOUT EDIT</div>
+        <div id="panelList" class="panel-list">(no pattern yet)</div>
+        <div class="row"><label>SEL</label><span id="selName">—</span></div>
+        <div class="row">
+          <label>OFF X</label><input type="number" id="offX" step="2" value="0">
+          <label>Y</label><input type="number" id="offY" step="2" value="0">
+        </div>
+        <div class="row nudges">
+          <button id="nudgeL" title="left 2cm">◀</button>
+          <button id="nudgeR" title="right 2cm">▶</button>
+          <button id="nudgeU" title="up 2cm">▲</button>
+          <button id="nudgeD" title="down 2cm">▼</button>
+          <button id="btnResetLayout">RESET</button>
+        </div>
+        <div class="row"><label>GAP cm</label><input type="range" id="gapRange" min="0" max="30" step="1" value="5"><span id="gapVal">5</span></div>
+        <div class="note">Offsets are layout translations (cm) applied to the flat-pattern sheet. Exports honor them.</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="mesh3d pipeline">
+        <div class="ctl-title">▣ 3D MESH — PREDICTED PANELS</div>
+        <div id="meshStats" class="mono-sm">(no mesh)</div>
+        <div class="note">Flat panels placed in 3D by predicted rotation/translation. No cloth draping — this repo has no simulator (Maya/Qualoth only).</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="texture">
+        <div class="ctl-title">▣ TEXTURE / FABRIC LAB</div>
+        <div class="row"><label>KIND</label>
+          <select id="texKind">
+            <option value="solid">SOLID</option>
+            <option value="checker">CHECKER</option>
+            <option value="stripes">STRIPES</option>
+            <option value="dots">POLKA DOTS</option>
+            <option value="custom">CUSTOM IMAGE</option>
+          </select>
+        </div>
+        <div class="row"><label>COL-A</label><input type="color" id="texColor" value="#4477aa"><input type="text" id="texColorHex" value="#4477aa" class="hex"></div>
+        <div class="row"><label>COL-B</label><input type="color" id="texColor2" value="#dddddd"><input type="text" id="texColor2Hex" value="#dddddd" class="hex"></div>
+        <div class="row"><label>REPEAT</label><input type="range" id="texScale" min="1" max="16" step="1" value="4"><span id="texScaleVal">4</span></div>
+        <div class="row"><label>CUSTOM</label><input type="file" id="texFile" accept="image/*"></div>
+        <img id="texPreview" alt="texture preview">
+        <button id="btnTexApply" class="wide-btn">APPLY TEXTURE TO MESH</button>
+        <div class="note">Procedural or uploaded fabric mapped with panel UVs (pattern coords). The repo has no learned texture-synthesis model at inference time.</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="shape">
+        <div class="ctl-title">▣ BODY SHAPE — SMPL β</div>
+        <div id="smplStatusShape" class="smpl-status">checking SMPL…</div>
+        <div id="betaSliders"></div>
+        <div class="row"><label>HEIGHT ×</label><input type="range" id="heightScale" min="0.85" max="1.15" step="0.01" value="1"><span id="heightVal">1.00</span></div>
+        <div class="row"><label>GIRTH ×</label><input type="range" id="girthScale" min="0.80" max="1.25" step="0.01" value="1"><span id="girthVal">1.00</span></div>
+        <button id="btnBodyMesh" class="wide-btn">BUILD BODY MESH (SMPL)</button>
+        <div class="note">β sliders are SMPL shape components (not anatomical measurements). HEIGHT/GIRTH also uniformly scale the garment panels as an approximation — true re-fitting needs cloth simulation, which this repo lacks.</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="pose">
+        <div class="ctl-title">▣ POSE CONTROL</div>
+        <div id="smplStatusPose" class="smpl-status">checking SMPL…</div>
+        <div class="row"><label>POSE</label>
+          <select id="poseMode">
+            <option value="zero">REST / T-POSE</option>
+            <option value="predicted">PREDICTED (FROM PHOTO)</option>
+          </select>
+        </div>
+        <div class="row"><label>SHLDR ABD°</label><input type="range" id="shoulderRange" min="-90" max="90" step="1" value="0"><span id="shoulderVal">0</span></div>
+        <button id="btnPoseMesh" class="wide-btn">BUILD POSED BODY (SMPL)</button>
+        <div class="note">Predicted pose = the model's SMPL joint rotations (needs a predict job first). Shoulder abduction approximates an A-pose direction. Garment panels are NOT re-draped (no cloth sim in repo).</div>
+      </div>
+
+      <div class="ctl-box ctl" data-for="pipeline">
+        <div class="ctl-title">▣ PIPELINE SUMMARY</div>
+        <div id="pipeStats" class="mono-sm">Run a prediction to populate all views.</div>
+      </div>
+    </aside>
+  </main>
+
+  <section class="console-box">
+    <div class="console-head">
+      <span>▣ EXECUTION CONSOLE</span>
+      <span class="dim" id="consoleJob">—</span>
+      <span class="spacer"></span>
+      <button id="btnCopyLogs">⎘ COPY LOGS</button>
+      <button id="btnClearLogs">CLEAR</button>
+    </div>
+    <div id="logBox" class="logbox"></div>
+  </section>
+
+  <footer class="exportbar">
+    <span class="exp-group">PATTERN:
+      <button data-pe="svg">↓ SVG</button><button data-pe="dxf">↓ DXF</button><button data-pe="pdf">↓ PDF</button><button data-pe="png">↓ PNG</button><button data-pe="json">↓ JSON</button>
+    </span>
+    <span class="exp-group">MESH:
+      <button data-me="obj">↓ OBJ</button><button data-me="ply">↓ PLY</button><button data-me="glb">↓ GLB</button><button data-me="zip">↓ ZIP+TEX</button>
+    </span>
+    <span id="exportHint" class="dim">exports require a completed prediction</span>
+  </footer>
+
+  <div class="statusbar">
+    <span id="sbState">READY</span>
+    <span class="sep">│</span><span id="sbJob">JOB: —</span>
+    <span class="sep">│</span><span id="sbCounts">PANELS: — · STITCHES: —</span>
+    <span class="spacer"></span>
+    <span id="sbPos">X:— Y:—</span>
+    <span class="sep">│</span><span>SEWFORMER//CAD-90</span>
+  </div>
+
+</div>
+<script src="app.js"></script>
+<script type="module" src="view3d.js"></script>
+</body>
+</html>

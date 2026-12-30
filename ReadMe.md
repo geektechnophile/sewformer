@@ -112,6 +112,23 @@ The checkpoint is mounted from your local file (by default
 with `SEWFORMER_CKPT_HOST=/path/to/checkpoint.pth`). See
 [docs/DOCKER.md](docs/DOCKER.md).
 
+### Web UI (Retro CAD dashboard)
+
+With the service running (above or via Docker), open <http://localhost:8000/ui/>:
+
+- Run predictions as async jobs with a live log console (Copy Logs button)
+- Tabs for **2D pattern** (pan/zoom, drag panels to edit layout), **3D mesh**
+  (Three.js viewport: orbit, wireframe, panel highlight), **texture lab**
+  (procedural/custom fabrics mapped via panel UVs), **body shape** and
+  **pose** (SMPL — needs your own SMPL `.npz`, see below)
+- One-click exports: pattern **SVG/DXF/PDF/PNG/JSON**, mesh **OBJ/PLY/GLB/ZIP**
+
+Honest scope note: meshes are the predicted flat panels placed in 3D (this
+repo has no cloth simulator), textures are procedural/uploaded (no learned
+texture model), and body/pose editing needs SMPL weights that are not in
+this repo. Full audit, endpoint schema and how to enable SMPL:
+[docs/CAPABILITIES.md](docs/CAPABILITIES.md).
+
 ### Evaluating on SewFactory
 
 Requires the dataset configured in `system.json` (see §4):
