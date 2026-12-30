@@ -93,9 +93,15 @@ class Backbone(BackboneBase):
         #     replace_stride_with_dilation=[False, False, dilation],
         #     pretrained=is_main_process(), norm_layer=FrozenBatchNorm2d)
         # for dummy running
-        backbone = getattr(torchvision.models, name)(
-            replace_stride_with_dilation=[False, False, dilation],
-            pretrained=False, norm_layer=FrozenBatchNorm2d)
+        _model_fn = getattr(torchvision.models, name)
+        try:
+            backbone = _model_fn(
+                replace_stride_with_dilation=[False, False, dilation],
+                weights=None, norm_layer=FrozenBatchNorm2d)
+        except TypeError:  # torchvision < 0.13
+            backbone = _model_fn(
+                replace_stride_with_dilation=[False, False, dilation],
+                pretrained=False, norm_layer=FrozenBatchNorm2d)
         if in_channel != 3:
             layer = backbone.conv1
             new_layer = nn.Conv2d(in_channel, 

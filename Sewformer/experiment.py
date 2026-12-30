@@ -3,15 +3,103 @@ from pathlib import Path
 import requests
 import time
 import json
+import shutil
 import yaml
 
 import torch
 from torch import nn
-import wandb as wb
+try:
+    from tracking import wb
+except ImportError:  # when imported as part of a package context
+    from .tracking import wb  # type: ignore
 
 # My
 import data
 import models
+
+
+def pick_device():
+    """CUDA when available, otherwise CPU (never a hard-coded cuda index)."""
+    return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+
+def load_checkpoint_file(file, device=None):
+    """Load a checkpoint saved by trainer.py / downloaded from HuggingFace.
+
+    The official checkpoint contains tensors plus plain python scalars
+    (epoch numbers, optimizer state), so ``weights_only=False`` is needed
+    on torch>=2.6.  Only load checkpoints from sources you trust.
+    """
+    try:
+        return torch.load(file, map_location=device or "cpu", weights_only=False)
+    except TypeError:  # very old torch without the weights_only argument
+        return torch.load(file, map_location=device or "cpu")
+
+
+DEFAULT_CHECKPOINT_NAME = "Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth"
+
+
+def _system_json_checkpoint():
+    """The ``checkpoint`` key of the local system.json, if set.
+
+    This is the machine-local configuration file (like a .env): put the
+    absolute or ``~/...`` path of your local checkpoint file there, e.g.
+    ``"checkpoint": "~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth"``.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(os.getcwd(), "system.json"), os.path.join(here, "system.json")):
+        if os.path.exists(cand):
+            try:
+                with open(cand) as f:
+                    value = json.load(f).get("checkpoint")
+                if value:
+                    return os.path.expanduser(str(value))
+            except Exception:
+                return None
+    return None
+
+
+def checkpoint_candidates(config=None, explicit=None):
+    """Checkpoint paths in resolution order (first existing file wins):
+
+    1. explicit argument (e.g. ``--checkpoint`` CLI flag)
+    2. ``$SEWFORMER_CHECKPOINT`` environment variable
+    3. ``checkpoint`` key in the local ``system.json``
+    4. ``NN.pre-trained`` / ``experiment.pre-trained`` in the yaml config
+    5. default ``<Sewformer>/assets/ckpts/Detr2d-V6-..._checkpoint_37.pth``
+
+    ``~`` is expanded in every candidate.
+    """
+    candidates = []
+
+    def add(value):
+        if value:
+            expanded = os.path.expanduser(str(value))
+            if expanded not in candidates:
+                candidates.append(expanded)
+
+    add(explicit)
+    add(os.environ.get("SEWFORMER_CHECKPOINT"))
+    add(_system_json_checkpoint())
+    if isinstance(config, dict):
+        exp_cfg = config.get("experiment") if isinstance(config.get("experiment"), dict) else {}
+        nn_cfg = config.get("NN") if isinstance(config.get("NN"), dict) else {}
+        add(exp_cfg.get("pre-trained"))
+        add(nn_cfg.get("pre-trained"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    add(os.path.join(here, "assets", "ckpts", DEFAULT_CHECKPOINT_NAME))
+    return candidates
+
+
+def strip_module_prefix(state_dict):
+    """Checkpoints saved from DDP/DataParallel models carry a ``module.`` prefix."""
+    if not isinstance(state_dict, dict):
+        return state_dict
+    out = {}
+    for key, value in state_dict.items():
+        new_key = key[len("module."):] if key.startswith("module.") else key
+        out[new_key] = value
+    return out
 
 # ------- Class for experiment tracking and information storage -------
 class ExperimentWrappper(object):
@@ -36,8 +124,12 @@ class ExperimentWrappper(object):
         self.run_name = config['experiment'].get('run_name', None)
         self.run_id = config['experiment'].get('run_id', None)
         self.run_local_path = config['experiment'].get('local_dir', None)
-        if config['experiment']['is_training'] and self.run_local_path is not None:
+        if not self.run_local_path:
+            self.run_local_path = os.path.join('outputs', self.run_name or 'sewformer_run')
+        if config['experiment'].get('is_training') and self.run_local_path is not None:
             os.makedirs(self.run_local_path, exist_ok=True)
+        self._best_checkpoint_path = None
+        self._last_checkpoint_path = None
 
         self.no_sync = no_sync
 
@@ -52,7 +144,9 @@ class ExperimentWrappper(object):
         """Start wandb logging. 
             If run_id is known, run is automatically resumed.
             """
-        if self.no_sync:
+        if getattr(wb, '_is_local_stub', False):
+            print('Experiment:Info: local (offline) tracking -- set SEWFORMER_USE_WANDB=1 to use wandb cloud')
+        elif self.no_sync:
             os.environ['WANDB_MODE'] = 'dryrun'
             print('Experiment:Warning: run is not synced with wandb cloud')
 
@@ -63,9 +157,10 @@ class ExperimentWrappper(object):
             anonymous='allow')
         self.run_id = wb.run.id
 
-        if not self.wandb_username:
-            self.wandb_username = wb.run.entity
-            print(f'{self.__class__.__name__}::WARNING::Running wandb in Anonymous Mode. Your temporary account is: {self.wandb_username}')
+        if not self.wandb_username and wb.run is not None:
+            self.wandb_username = getattr(wb.run, 'entity', '') or ''
+            if not getattr(wb, '_is_local_stub', False):
+                print(f'{self.__class__.__name__}::WARNING::Running wandb in Anonymous Mode. Your temporary account is: {self.wandb_username}')
 
         self.initialized = True
         self.checkpoint_counter = 0
@@ -83,7 +178,7 @@ class ExperimentWrappper(object):
         if self.run_id:
             name += ('-' + self.run_id)
         else:
-            name += self.in_config['NN']['pre-trained'] if 'pre-trained' in self.in_config['NN'] else ''
+            name += (self.in_config.get('NN', {}).get('pre-trained') or '') if isinstance(self.in_config.get('NN', {}), dict) else ''
         
         return name
     
@@ -91,6 +186,10 @@ class ExperimentWrappper(object):
         """Id of the last epoch processed
             NOTE: part of resuming functionality, only for wandb runs
         """
+        if self.initialized and wb.run is not None and 'epoch' in getattr(wb.run, 'summary', {}):
+            return wb.run.summary['epoch']
+        if not self.run_id:
+            return -1
         run = self._run_object()
         return run.summary['epoch'] if 'epoch' in run.summary else -1
     
@@ -104,32 +203,41 @@ class ExperimentWrappper(object):
             split_config['filename'] = './wandb/data_split.json'
             # NOTE!!!! this is a sub-optimal workaround fix since the proper fix would require updates in class archtecture
             data_config['max_datapoints_per_type'] = None   # avoid slicing for correct loading of split on any machine
-        except (ValueError, RuntimeError) as e:  # if file not found, training will just proceed with generated split
+        except Exception as e:  # if file not found, training will just proceed with generated split
 
             print(f'{self.__class__.__name__}::Warning::Skipping loading split file from cloud..')
         
         try:
             self.get_file('panel_classes.json', './wandb')
             data_config['panel_classification'] = './wandb/panel_classes.json'
-        except (ValueError, RuntimeError) as e:  # if file not found, training will just proceed with generated split
+        except Exception as e:  # if file not found, training will just proceed with generated split
             print(f'{self.__class__.__name__}::Warning::Skipping loading panel classes file from cloud..')
 
         try:
             self.get_file('param_filter.json', './wandb')
             data_config['filter_by_params'] = './wandb/param_filter.json'
-        except (ValueError, RuntimeError) as e:  # if file not found, training will just proceed with given setup
+        except Exception as e:  # if file not found, training will just proceed with given setup
             print(f'{self.__class__.__name__}::Warning::Skipping loading parameter filter file from cloud..')
 
         # This part might be missing from the configs loaded from W&B runs
         if 'unseen_data_folders' not in data_config and 'dataset' in self.in_config and 'unseen_data_folders' in self.in_config['dataset']:
             data_config['unseen_data_folders'] = self.in_config['dataset']['unseen_data_folders']
         
-        return split_config, config['trainer']['batch_size'] if 'trainer' in config else config['batch_size'], data_config
+        if not split_config:
+            split_config = {'type': 'percent', 'split_on': 'folder', 'valid_per_type': 5,
+                            'test_per_type': 10, 'random_seed': 0}
+        batch_size = config.get('trainer', {}).get('batch_size') if isinstance(config.get('trainer'), dict) else config.get('batch_size')
+        return split_config, batch_size, data_config
     
     def last_best_validation_loss(self):
         """Id of the last epoch processed
             NOTE: only for experiments running\loaded from wandb
         """
+        if self.initialized and wb.run is not None:
+            summary = getattr(wb.run, 'summary', {})
+            return summary['best_valid_loss'] if 'best_valid_loss' in summary else None
+        if not self.run_id:
+            return None
         run = self._run_object()
         return run.summary['best_valid_loss'] if 'best_valid_loss' in run.summary else None
 
@@ -202,7 +310,7 @@ class ExperimentWrappper(object):
         return run.state == 'finished'
     
     # ----- finished runs -- help with evaluation ----
-    def load_dataset(self, data_root, eval_config={}, unseen=False, batch_size=5, load_all=False):
+    def load_dataset(self, data_root, eval_config={}, unseen=False, batch_size=5, load_all=False, sim_root=""):
         """Shortcut to load dataset
         
             NOTE: small default batch size for evaluation even on lightweights machines
@@ -216,11 +324,11 @@ class ExperimentWrappper(object):
         # Extra evaluation configuration
         data_config.update(eval_config)
         
-        # Dataset
+        # Dataset -- GarmentDetrDataset(root_dir, sim_root, start_config, ...)
         data_class = getattr(data, data_config['class'])
-        dataset = data_class(data_root, data_config, 
-                             gt_caching=data_config['gt_caching'], 
-                             feature_caching=data_config['feature_caching'])
+        dataset = data_class(data_root, sim_root or data_root, data_config,
+                             gt_caching=data_config.get('gt_caching', False),
+                             feature_caching=data_config.get('feature_caching', False))
         if 'wrapper' in data_config and data_config["wrapper"] is not None:
             datawrapper_class = getattr(data, data_config["wrapper"])
             datawrapper = datawrapper_class(dataset, known_split=split, batch_size=batch_size)
@@ -229,7 +337,7 @@ class ExperimentWrappper(object):
 
         return dataset, datawrapper
     
-    def load_detr_dataset(self, data_root, eval_config={}, unseen=False, batch_size=5, load_all=False):
+    def load_detr_dataset(self, data_root, eval_config={}, unseen=False, batch_size=5, load_all=False, sim_root=""):
         """Shortcut to load dataset
         
             NOTE: small default batch size for evaluation even on lightweights machines
@@ -238,42 +346,61 @@ class ExperimentWrappper(object):
         split, _, data_config = self.data_info()  # note that run is not initialized -- we use info from finished run
         if unseen:
             load_all = True  # load data as a whole without splitting
-            data_config.update(data_folders=data_config['unseen_data_folders'])  # use the unseen folders list
+            unseen_folders = data_config.get('unseen_data_folders')
+            if unseen_folders:
+                data_config.update(data_folders=unseen_folders)  # use the unseen folders list
         split = split if not load_all else None
 
         # Extra evaluation configuration
         data_config.update(eval_config)
-        
-        # Dataset
+
+        # Dataset -- GarmentDetrDataset(root_dir, sim_root, start_config, ...)
         data_class = getattr(data, data_config['class'])
-        dataset = data_class(data_root, data_config, gt_caching=True, feature_caching=False)
+        dataset = data_class(data_root, sim_root or data_root, data_config,
+                             gt_caching=data_config.get('gt_caching', True),
+                             feature_caching=data_config.get('feature_caching', False))
 
         datawrapper = data.RealisticDatasetDetrWrapper(dataset, known_split=split, batch_size=batch_size)
+        if load_all:
+            # evaluate on the whole dataset through the 'test' section
+            from data.wrapper import collate_fn as _collate_fn
+            datawrapper.loaders.test = torch.utils.data.DataLoader(
+                dataset, batch_size=batch_size, shuffle=False, collate_fn=_collate_fn)
+            datawrapper.loaders.validation = datawrapper.loaders.test
         return dataset, datawrapper
     
     def load_detr_model(self, data_config, others=False):
         model, criterion = models.build_former(self.in_config)
-        device = 'cuda:0' if torch.cuda.is_available() else "cpu"
-        model = nn.DataParallel(model, device_ids=[device])
-        criterion.to(device)
+        device = pick_device()
+        model = model.to(device)
+        criterion = criterion.to(device)
 
-        state_dict = self.get_best_model(device=device)['model_state_dict']
-        model.load_state_dict(state_dict)
-        criterion.print_debug()
+        checkpoint = self.get_best_model(device=device)
+        state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
+        state_dict = strip_module_prefix(state_dict)
+        missing, unexpected = model.load_state_dict(state_dict, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(
+                'Checkpoint does not match the model built from the config '
+                f'(missing={len(missing)}, unexpected={len(unexpected)}). '
+                f'First missing: {list(missing)[:3]}, first unexpected: {list(unexpected)[:3]}. '
+                'Check that configs/test.yaml matches the checkpoint '
+                '(panel_classes_condenced.json -> 23 panel queries, num_edges=14).')
+        model.eval()
         return model, criterion, device
     
     def recover_detr_model(self, data_config=None):
         if not data_config:
             data_config = self.data_info()[-1]
         model, criterion = models.build_former(yaml.safe_load(open(self.in_config["experiment"]["local_path"], "r")))
-        # model, criterion = detr_models.build_model({"NN": self.NN_config(), "dataset": data_config})
-        device = 'cuda:0' if torch.cuda.is_available() else "cpu"
-        model = nn.DataParallel(model, device_ids=[device])
+        device = pick_device()
+        model = model.to(device)
         criterion.to(device)
 
-        state_dict = self.get_best_model(device=device)['model_state_dict']
-        model.load_state_dict(state_dict)
-        criterion.print_debug()
+        checkpoint = self.get_best_model(device=device)
+        state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
+        model.load_state_dict(strip_module_prefix(state_dict))
+        model.eval()
         return model, criterion, device
     
     def prediction(self, save_to, model, datawrapper, criterion=None, nick='test', sections=['test'], art_name='multi-data', use_gt_stitches=False):
@@ -306,7 +433,7 @@ class ExperimentWrappper(object):
 
     def artifactname(self, tag, with_version=True, version=None, custom_alias=None):
         """Produce name for wandb artifact for current run with fiven tag"""
-        basename = self.run_name + '_' + self.run_id + '_' + tag
+        basename = (self.run_name or 'run') + '_' + str(self.run_id) + '_' + tag
         if custom_alias is not None:
             return basename + ':' + custom_alias
 
@@ -327,13 +454,16 @@ class ExperimentWrappper(object):
         return self.wandb_username + '/' + self.project + '/' + self.run_id
     
     def local_wandb_path(self):
-        # if self.initialized:
-        print(wb.run.dir)
-        return Path(wb.run.dir)
+        if wb.run is not None and getattr(wb.run, 'dir', None):
+            path = Path(wb.run.dir)
+        else:
+            path = Path(self.run_local_path or 'outputs') / 'wandb_local'
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
     def local_artifact_path(self):
         """create & maintain path to save files to-be-commited-as-artifacts"""
-        path = self.local_wandb_path() / 'artifacts' / self.run_id
+        path = self.local_wandb_path() / 'artifacts' / str(self.run_id)
         if not path.exists():
             path.mkdir(parents=True)
         return path
@@ -348,65 +478,81 @@ class ExperimentWrappper(object):
             for file in art_path.iterdir():  # only one file per checkpoint anyway
                 return self._load_model_from_file(file, device)
 
-        except (RuntimeError, requests.exceptions.HTTPError, wb.apis.CommError) as e:  # raised when file is corrupted or not found
+        except Exception as e:  # raised when file is corrupted or not found
             print('ExperimentWrappper::Error::checkpoint from version \'{}\'is corrupted or lost: {}'.format(version if version else 'latest', e))
             raise e
     
     def get_best_model(self, to_path=None, device=None):
-        """Load model parameters (model with best performance) file from the cloud or from locally saved model file if it exists
+        """Load model parameters (model with best performance) from a local
+            checkpoint file if one is configured/found, else from wandb.
 
-            NOTE: cloud has a priority as it might contain up-to-date information
+        Local files win: ``NN.pre-trained`` / ``experiment.pre-trained`` in
+        the config (the documented way to use the HuggingFace checkpoint),
+        then the best checkpoint written by a local training run.
         """
-
-        if 'pre-trained' in self.in_config['experiment'] and self.in_config['experiment']['pre-trained'] is not None and os.path.exists(self.in_config['experiment']['pre-trained']):
-            # local model available
-            print(f'{self.__class__.__name__}::Info::Loading locally saved model')
-            return self._load_model_from_file(self.in_config['experiment']['pre-trained'], device)
-        elif 'pre-trained' in self.in_config['NN'] and self.in_config['NN']['pre-trained'] is not None and os.path.exists(self.in_config['NN']['pre-trained']): 
-            # local model available
-            print(f'{self.__class__.__name__}::Info::Loading locally saved model')
-            return self._load_model_from_file(self.in_config['NN']['pre-trained'], device)
-        elif self.run_id:
+        candidates = checkpoint_candidates(self.in_config)
+        if self._best_checkpoint_path and self._best_checkpoint_path not in candidates:
+            candidates.append(self._best_checkpoint_path)
+        for cand in candidates:
+            if cand and os.path.exists(cand):
+                print(f'{self.__class__.__name__}::Info::Loading locally saved model from {cand}')
+                return self._load_model_from_file(cand, device)
+        if any(candidates):
+            missing = [c for c in candidates if not os.path.exists(c)]
+            raise FileNotFoundError(
+                'ExperimentWrappper::Error::No checkpoint file found. Searched (in order): {}'.format(missing)
+                + '\nPoint the code at your local checkpoint file in any of these configurable ways:\n'
+                  '  1. --checkpoint PATH                     (CLI flag, highest priority)\n'
+                  '  2. SEWFORMER_CHECKPOINT=PATH python ...  (environment variable)\n'
+                  '  3. "checkpoint": "PATH" in Sewformer/system.json   (machine-local config, ~ is expanded), e.g.\n'
+                  '     "checkpoint": "~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth"\n'
+                  '  4. NN.pre-trained in the yaml config\n'
+                  '  5. Sewformer/assets/ckpts/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth\n'
+                  'Or download the official checkpoint from '
+                  'https://huggingface.co/liulj/sewformer/resolve/main/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth')
+        if self._last_checkpoint_path and os.path.exists(self._last_checkpoint_path):
+            return self._load_model_from_file(self._last_checkpoint_path, device)
+        if self.run_id:
             try:
-                # best checkpoints have 'best' alias
                 art_path = self._load_artifact(self.artifactname('checkpoint', custom_alias='best'), to_path=to_path)
                 for file in art_path.iterdir():
                     print(file)
-                    if device is not None:
-                        return torch.load(file, map_location=device)
-                    else: 
-                        return torch.load(file)  # to the same device it was saved from
-                    # only one file per checkpoint anyway
+                    return load_checkpoint_file(file, device)
+            except Exception as e:
+                raise RuntimeError('ExperimentWrappper::Error::No file with best weights found in run {}'.format(self.cloud_path())) from e
+        raise RuntimeError('ExperimentWrappper::Error:Need to know run_id to restore best model from the cloud OR path to the locally saved model ')
 
-            except (requests.exceptions.HTTPError):  # file not found
-                raise RuntimeError('ExperimentWrappper:Error:No file with best weights found in run {}'.format(self.cloud_path()))
-        else:
-            raise RuntimeError('ExperimentWrappper:Error:Need to know run_id to restore best model from the could OR path to the locally saved model ')
-    
     def save_checkpoint(self, state, aliases=[], wait_for_upload=False):
-        """Save given state dict as torch checkpoint to local run dir
-            aliases assign labels to checkpoints for easy retrieval
+        """Save given state dict as torch checkpoint.
 
-            NOTE: only for active wandb runs
+            A local copy is always written under ``<local_dir>/checkpoints``
+            (this is what makes fully-local training work); when a real
+            wandb run is active the checkpoint is also logged as an artifact.
         """
-
-        if not self.initialized:
-            # prevent training updated to finished runs
-            raise RuntimeError('Experiment::cannot save checkpoint files to non-active wandb runs')
-
-        print('Experiment::Saving model state -- checkpoint artifact')
-
-        # Using artifacts to store important files for this run
+        print('Experiment::Saving model state -- checkpoint (aliases={})'.format(aliases))
         filename = self.checkpoint_filename(self.checkpoint_counter)
-        artifact = wb.Artifact(self.artifactname('checkpoint', with_version=False), type='checkpoint')
-        self.checkpoint_counter += 1  # ensure all checkpoints have unique names 
+        self.checkpoint_counter += 1
 
-        torch.save(state, self.local_artifact_path() / filename)
-        artifact.add_file(str(self.local_artifact_path() / filename))
-        wb.run.log_artifact(artifact, aliases=['latest'] + aliases)
+        ckpt_dir = Path(self.local_wandb_path()) / 'checkpoints'
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        local_path = ckpt_dir / filename
+        torch.save(state, str(local_path))
+        self._last_checkpoint_path = str(local_path)
+        if 'best' in aliases:
+            best_path = ckpt_dir / 'checkpoint_best.pth'
+            try:
+                shutil.copy2(str(local_path), str(best_path))
+            except Exception:
+                torch.save(state, str(best_path))
+            self._best_checkpoint_path = str(best_path)
 
-        if wait_for_upload:
-            self._wait_for_upload(self.artifactname('checkpoint', version=self.checkpoint_counter - 1))
+        if self.initialized and not getattr(wb, '_is_local_stub', False):
+            artifact = wb.Artifact(self.artifactname('checkpoint', with_version=False), type='checkpoint')
+            artifact.add_file(str(local_path))
+            wb.run.log_artifact(artifact, aliases=['latest'] + list(aliases))
+            if wait_for_upload:
+                self._wait_for_upload(self.artifactname('checkpoint', version=self.checkpoint_counter - 1))
+        return str(local_path)
 
     def get_file(self, filename, to_path='.'):
         """Download a file from the wandb experiment to given path or to currect directory"""
@@ -433,7 +579,7 @@ class ExperimentWrappper(object):
     
     def _run_config(self):
         """Shortcut for getting run configuration information"""
-        if self.run_id:
+        if self.run_id and not getattr(wb, '_is_local_stub', False):
             run = wb.Api().run(self.cloud_path())
             return run.config
         else:
@@ -458,8 +604,4 @@ class ExperimentWrappper(object):
 
     def _load_model_from_file(self, file, device=None):
         print(file)
-        if device is not None:
-            return torch.load(file, map_location=device)
-        else: 
-            return torch.load(file)  # to the same device it was saved from
-
+        return load_checkpoint_file(file, device)

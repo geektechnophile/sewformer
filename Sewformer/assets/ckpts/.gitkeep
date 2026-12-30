@@ -1,0 +1,9 @@
+Put the official checkpoint here (551 MB), OR point the code at your own
+local copy in any of these configurable ways (first existing wins):
+  1. --checkpoint PATH
+  2. SEWFORMER_CHECKPOINT=PATH environment variable
+  3. "checkpoint": "PATH" in Sewformer/system.json  (~ is expanded), e.g.
+     "~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth"
+  4. NN.pre-trained in configs/test.yaml
+Official file: https://huggingface.co/liulj/sewformer/resolve/main/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth
+(*.pth is git-ignored.)

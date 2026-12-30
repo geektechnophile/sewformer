@@ -1,14 +1,29 @@
-matplotlib
-sparsemax
+# Core dependencies for local inference / training.
+# Install PyTorch + torchvision FIRST (versions must match your CUDA/CPU
+# setup), e.g. for a CPU-only machine:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# or for CUDA 12.x:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# then:  pip install -r requirements.txt
 numpy
-requests
 scipy
-wandb
-protobuf
-svglib
-svgwrite
+pillow
+matplotlib
+scikit-learn
+PyYAML
+packaging
+psutil
+requests
 entmax
-numba
-pytz
-cairosvg
 
+# Optional: SVG visualisation of predicted patterns (pattern serialize
+# falls back to a matplotlib PNG when these are unavailable; cairosvg
+# additionally needs the system cairo library on some platforms).
+# svgwrite
+# cairosvg
+# svglib
+# reportlab
+
+# Optional: cloud experiment tracking. Local (offline) tracking is the
+# default; install wandb and set SEWFORMER_USE_WANDB=1 to re-enable it.
+# wandb

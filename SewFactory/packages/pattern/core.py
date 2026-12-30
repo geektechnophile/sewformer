@@ -114,7 +114,13 @@ class BasicPattern(object):
         if to_subfolder:
             log_dir = os.path.join(path, self.name)
             try:
-                os.makedirs(log_dir)
+                os.makedirs(log_dir, exist_ok=True)
+            except TypeError:  # python2/Maya fallback
+                try:
+                    os.makedirs(log_dir)
+                except OSError as e:
+                    if e.errno != errno.EEXIST:
+                        raise
             except OSError as e:
                 if e.errno != errno.EEXIST:
                     raise

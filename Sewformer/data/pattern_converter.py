@@ -14,7 +14,14 @@ from scipy.special import comb
 if sys.version_info[0] >= 3:
     from scipy.spatial.transform import Rotation as scipy_rot  # Not available in scipy 0.19.1 installed for Maya
 
-# My modules
+# My modules -- SewFactory/packages may not be on sys.path yet when this
+# module is imported directly (data/dataset.py normally inserts it first)
+import os as _os
+_repo_root = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+_pkg = _os.path.join(_repo_root, "SewFactory", "packages")
+if _os.path.isdir(_pkg) and _pkg not in sys.path:
+    sys.path.insert(0, _pkg)
+
 from pattern.core import panel_spec_template
 from pattern.wrappers import VisPattern
 from pattern import rotation as rotation_tools
@@ -160,7 +167,8 @@ class NNSewingPattern(VisPattern):
         stitches_indices = np.ones((2, stitches_num), dtype=int) * (-1)
         if with_stitch_tags:
             # padding happens automatically, if panels are padded =)
-            stitch_tags = np.vstack([pat.stitches_as_tags() for pat in patterns])
+            _all_tags = [pat.stitches_as_tags() for pat in patterns if len(pat.pattern.get('stitches', [])) > 0]
+            stitch_tags = np.vstack(_all_tags) if _all_tags else np.zeros((0, 3))
             tags_per_edge = np.zeros((len(panel_seqs), len(panel_seqs[0]), stitch_tags.shape[-1]))
         cur_num_stitches = 0
         orig_tl_edges = []
@@ -175,7 +183,7 @@ class NNSewingPattern(VisPattern):
                     if with_stitch_tags:
                         tags_per_edge[panel_id][edge_id] = stitch_tags[cur_num_stitches + idx]
                 orig_tl_edges.append(edge_ids)
-            cur_num_stitches += idx + 1
+            cur_num_stitches += len(pat.pattern.get('stitches', []))
         
         # format result as requested
         result = [np.stack(panel_seqs), np.array(panel_lens)]
@@ -239,7 +247,7 @@ class NNSewingPattern(VisPattern):
         
         # Padded value is zero allows to treat the whole thing as index array
         # But need care when using -- as indexing will not crush when padded values are not filtered
-        stitches_indicies = np.zeros((2, stitches_num), dtype=np.int) 
+        stitches_indicies = np.zeros((2, stitches_num), dtype=np.int64)
         if with_stitch_tags:
             # padding happens automatically, if panels are padded =)
             stitch_tags = self.stitches_as_tags()
@@ -314,13 +322,18 @@ class NNSewingPattern(VisPattern):
             if not padded:
                 # TODO implement mapping of pattern-level edge ids -> (panel_id, edge_id) for panels with different number of edges
                 raise NotImplementedError('BasicPattern::Recovering stitches for unpadded pattern is not supported')
-            
+
+            stitches = np.asarray(stitches)
+            if stitches.ndim == 2 and stitches.shape[0] != 2 and stitches.shape[1] == 2:
+                stitches = stitches.T  # (N, 2) -> canonical (2, N)
             edges_per_panel = pattern_representation.shape[1]
             for stitch_id in range(stitches.shape[1]):
                 stitch_object = []
                 if stitches[0][stitch_id] == 0 and stitches[1][stitch_id] == 0:
                     # This is padding -- skip
-                    continue 
+                    continue
+                if stitches[0][stitch_id] == -1 or stitches[1][stitch_id] == -1:
+                    continue  # GT-style (-1) padding
                 for side_id in range(stitches.shape[0]):
                     pattern_edge_id = stitches[side_id][stitch_id]
                     in_panel_id = int(pattern_edge_id // edges_per_panel)
@@ -538,7 +551,13 @@ class NNSewingPattern(VisPattern):
 
         # ----- 3D placement setup --------
         if rotation is not None:
-            rotation_obj = scipy_rot.from_quat(rotation)
+            rotation_arr = np.asarray(rotation, dtype=float).reshape(-1)
+            norm = np.linalg.norm(rotation_arr)
+            if rotation_arr.size == 4 and norm > 1e-8:
+                rotation_arr = rotation_arr / norm
+            elif norm <= 1e-8:
+                rotation_arr = np.array([0., 0., 0., 1.])
+            rotation_obj = scipy_rot.from_quat(rotation_arr)
             panel['rotation'] = rotation_obj.as_euler('xyz', degrees=True).tolist()
 
         if translation is not None:

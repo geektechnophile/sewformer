@@ -1,4 +1,7 @@
-from torch.optim.lr_scheduler import _LRScheduler
+try:
+    from torch.optim.lr_scheduler import LRScheduler as _LRScheduler
+except ImportError:  # torch < 2.2
+    from torch.optim.lr_scheduler import _LRScheduler  # type: ignore
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 import torch
 import matplotlib

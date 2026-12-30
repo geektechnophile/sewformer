@@ -15,6 +15,8 @@ class PanelLoopLoss():
         """
         self.data_stats = data_stats
         self.pad_vector = eval_pad_vector(data_stats)
+        if self.pad_vector is None:
+            self.pad_vector = torch.zeros(4)
             
     def __call__(self, predicted_panels, gt_panel_num_edges=None):
         """Evaluate loop loss on provided predicted_panels batch.

@@ -1,48 +1,171 @@
 # Sewformer
-This is the official implementation of [Towards Garment Sewing Pattern Reconstruction from a Single Image](https://arxiv.org/abs/2311.04218v1).
+
+Official implementation of [Towards Garment Sewing Pattern Reconstruction from a Single Image](https://arxiv.org/abs/2311.04218v1) (ACM Transactions on Graphics / SIGGRAPH Asia 2023).
 
 [Lijuan Liu](https://scholar.google.com/citations?user=nANxp5wAAAAJ&hl=en)<sup> *</sup>,
 [Xiangyu Xu](https://xuxy09.github.io/)<sup> *</sup>,
 [Zhijie Lin](https://scholar.google.com/citations?user=xXMj6_EAAAAJ&hl=zh-CN)<sup> *</sup>,
 [Jiabing Liang]()<sup> *</sup>,
-[Shuicheng Yan](https://yanshuicheng.info/)<sup>&dagger;<sup></sup>,  
-ACM Transactions on Graphics (SIGGRAPH Asia 2023)
+[Shuicheng Yan](https://yanshuicheng.info/)<sup>&dagger;</sup>
 
-### [Project](https://sewformer.github.io/) | [Paper](https://arxiv.org/abs/2311.04218v1)
+### [Project](https://sewformer.github.io/) | [Paper](https://arxiv.org/abs/2311.04218v1) | [Dataset](https://huggingface.co/datasets/liulj/sewfactory) | [Pre-trained model](https://huggingface.co/liulj/sewformer)
 
 <img src="SewFactory/assets/representative.jpg">
 
----------------------------
+Sewformer recovers a garment's sewing pattern (2D panels, their 3D placement, and which panel edges are stitched together) from a single image. It is a two-level Transformer (panel-level, then edge-level) on a ResNet-50 backbone, trained on the synthetic [SewFactory](https://huggingface.co/datasets/liulj/sewfactory) dataset.
 
-### Installation and Configuration
-* Clone this repository to `path_to_dev` and `cd path_to_dev/Sewformer`, download the pre-trained [checkpoint](https://huggingface.co/liulj/sewformer) and put it into `assets/ckpts`.
-* The environment can be initialized with `conda env create -f environment.yaml`. Then you can activate the environment `conda activate garment`. 
+> **Local deployment:** this repository has been audited and fixed so that inference and training run locally (CPU or GPU, no Weights & Biases account, no Maya). See [docs/LOCAL_AUDIT.md](docs/LOCAL_AUDIT.md) for the full list of issues found and fixed.
 
-### Training
-* Download our provided [dataset](https://huggingface.co/datasets/liulj/sewfactory) and put it into `path_to_sewfactory`, update the local paths in `system.json` to make sure the dataset setup correctly. 
-* Train the model with
-`torchrun --standalone --nnodes=1 --nproc_per_node=1 train.py -c configs/train.yaml`
+---
 
-  The output will be located at the `output` in `system.json`.
+## 1. Installation
 
-### Testing
+Requirements: Python 3.10 or 3.11. A GPU is recommended for training; inference also works on CPU.
 
-1. Inference sewing patterns with the pretrained model: 
+```bash
+git clone https://github.com/geektechnophile/sewformer.git
+cd sewformer/Sewformer
 
-* evaluate on sewfactory dataset: `torchrun --standalone --nnodes=1 --nproc_per_node=1 train.py -c configs/train.yaml -t`
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-* inference on real images (e.g. from deepfashion):
-    `python inference.py -c configs/test.yaml -d assets/data/deepfashion -t deepfashion -o outputs/deepfashion` 
+# PyTorch + torchvision first (pick the build matching your machine):
+#   CPU only:   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   CUDA 12.x:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements.txt
+```
 
-2. Simulate the predicted results (Windows):
-`cd path_to_dev/SewFactory` and run `path_to_maya\bin\mayapy.exe .\data_generator\deepfashion_sim.py` to simulate the predicted sew patterns. (Please prepare the SMPL prediction results with [RSC-Net](https://github.com/xuxy09/RSC-Net) and update the predicted data root specified in `deepfashion_sim.py`.)
+(Conda users can use `conda env create -f environment.yaml && conda activate garment` instead.)
 
-    See more details about the SewFactory dataset and the simulation [here](./SewFactory/ReadMe.md).
+## 2. Pre-trained checkpoint (needed for inference)
 
+The checkpoint (~551 MB, includes optimizer state; only the weights are used
+for inference) is not in git. Point the code at your **local copy** in any of
+these configurable ways (first existing file wins, `~` is expanded):
 
+1. `--checkpoint PATH` CLI flag (highest priority)
+2. `SEWFORMER_CHECKPOINT=PATH` environment variable
+3. `"checkpoint": "PATH"` in `Sewformer/system.json` (machine-local config) — already set to:
+
+   ```json
+   "checkpoint": "~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth"
+   ```
+
+   Change it to wherever your file lives.
+4. `NN.pre-trained` in `configs/test.yaml` (fallback: `assets/ckpts/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth`)
+
+No local copy yet? Download the official one into `assets/ckpts/`:
+
+```bash
+mkdir -p assets/ckpts
+curl -L -o assets/ckpts/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth \
+  https://huggingface.co/liulj/sewformer/resolve/main/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth
+```
+
+## 3. Inference (works with just the checkpoint — no dataset needed)
+
+```bash
+cd Sewformer
+
+# bundled sample photos (DeepFashion-style):
+python inference.py -c configs/test.yaml -d assets/data/deepfashion -t deepfashion -o outputs/deepfashion
+
+# your own folder of garment photos:
+python inference.py -c configs/test.yaml -d path/to/my_images -t real -o outputs/mine
+
+# force CPU / limit images:
+python inference.py -c configs/test.yaml -d assets/data/synth_images -t real -o outputs/synth --device cpu --max-images 2
+```
+
+Each input image produces `outputs/<...>/<image_name>/` containing:
+
+- `_predicted_single_specification.json` — panels (vertices/edges), 3D rotation/translation per panel, and stitches;
+- `<image_name>_predicted_single__pattern.png` — a visualisation of the predicted panels;
+- a copy of the input image.
+
+On a GPU each image takes well under a second; on CPU expect a few seconds per image.
+
+### Run as a local HTTP service (for other services to call)
+
+```bash
+cd Sewformer
+pip install -r requirements-service.txt
+python service.py --host 0.0.0.0 --port 8000     # 0.0.0.0 = reachable from LAN/other services
+
+curl http://localhost:8000/health
+curl -F image=@photo.jpg http://localhost:8000/predict
+# from another machine/service use this host's LAN IP, e.g. http://192.168.1.50:8000/predict
+```
+
+See [docs/SERVICE.md](docs/SERVICE.md) for base64/JSON calls, firewall and background-service setup.
+
+### Evaluating on SewFactory
+
+Requires the dataset configured in `system.json` (see §4):
+
+```bash
+python inference.py -c configs/test.yaml -t sewfactory            # test split
+python inference.py -c configs/test.yaml -t sewfactory --unseen   # whole dataset
+```
+
+## 4. Training
+
+### Dataset layout
+
+Download [SewFactory](https://huggingface.co/datasets/liulj/sewfactory) (~290 GB) and unpack it so that each garment instance is a folder containing `renders/` (render filenames), `static/` (`spec_config.json`, `static__body_info.json`, `<template>_specification.json`), and optionally `poses/` + `data_props.json`; the rendered images themselves live in a parallel tree. Then edit `system.json`:
+
+```json
+{
+  "output": "./outputs",
+  "datasets_path": "./data/sewfactory",       /* garment-instance folders */
+  "sim_root": "./data/sewfactory_sim",        /* <garment>/<render>.png images */
+  "wandb_username": ""
+}
+```
+
+### Run
+
+```bash
+cd Sewformer
+python train.py -c configs/train.yaml                                  # single GPU / CPU
+torchrun --standalone --nnodes=1 --nproc_per_node=4 train.py -c configs/train.yaml --distributed
+
+python train.py -c configs/test.yaml -t                               # evaluate a checkpoint
+```
+
+Checkpoints and logs are written locally under `outputs/` (`<local_dir>/checkpoints/checkpoint_best.pth`). Experiment tracking is **local/offline by default**; install `wandb`, set `SEWFORMER_USE_WANDB=1`, and put your username in `system.json` to log to Weights & Biases instead.
+
+### 30-second smoke test (no 290 GB download)
+
+`scripts/make_smoke_dataset.py` builds a 12-sample dataset in the exact SewFactory layout from the templates shipped in this repo:
+
+```bash
+python scripts/make_smoke_dataset.py --out ./data/smoke
+# set system.json: "datasets_path": "./data/smoke/garments", "sim_root": "./data/smoke/images"
+python train.py -c configs/local_smoke.yaml     # 1 epoch, batch 2 (CPU-friendly)
+python -m pytest tests -q                       # regression tests for the local fixes
+```
+
+## 5. Simulating predicted patterns (optional, Windows + Maya only)
+
+Draping predicted patterns on a body with Maya/Qualoth (`SewFactory/data_generator/deepfashion_sim.py`) requires Autodesk Maya 2020 + Arnold + Qualoth on Windows and is **not** needed for inference or training. See [SewFactory/ReadMe.md](SewFactory/ReadMe.md).
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `Configured checkpoint not found: ['./assets/ckpts/...']` | Download the checkpoint (§2) or pass `--checkpoint PATH`. |
+| `no datapoints found under root_dir=...` | `system.json` paths don't match the layout in §4; or generate the smoke dataset. |
+| `CUDA out of memory` in training | Lower `trainer.batch_size` in the config (the default 64 at 384px needs a large GPU). |
+| Pattern PNG missing but JSON present | The optional SVG/cairo stack isn't installed; a matplotlib PNG is written instead — install `svgwrite cairosvg svglib reportlab` for the original rendering. |
+| Slow set-up / hangs at startup | wandb is off by default; you are likely hitting data loading — set `trainer.num_workers > 0` on Linux. |
+
+---
 
 ### BibTex
+
 Please cite this paper if you find the code/model helpful in your research:
+
 ```
  @article{liu2023sewformer,
     author      = {Liu, Lijuan and Xu, Xiangyu and Lin, Zhijie and Liang, Jiabin and Yan, Shuicheng},
@@ -51,5 +174,3 @@ Please cite this paper if you find the code/model helpful in your research:
     year        = {2023}
   }
 ```
-
-

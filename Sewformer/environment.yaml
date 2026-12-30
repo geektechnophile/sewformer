@@ -1,3 +1,7 @@
+# Optional conda alternative to the documented venv/pip setup (see ReadMe.md).
+# The pip/venv route is the tested, portable one; this file is kept for
+# users who prefer conda. Remove `pytorch-cuda`/`torchaudio`/`opencv`
+# (unused by the current code) for a CPU-only environment.
 name: garment
 channels:
   - conda-forge
@@ -7,10 +11,8 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - pytorch 
-  - torchvision 
-  - torchaudio 
+  - pytorch
+  - torchvision
   - pytorch-cuda=12.1
-  - opencv
-  - pip: 
-    - -r requirements.txt 
+  - pip:
+    - -r requirements.txt

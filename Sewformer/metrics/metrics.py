@@ -180,7 +180,7 @@ class NumbersInPanelsAccuracies():
             correct_num_panels / batch_size, 
             num_edges_accuracies / batch_size, 
             correct_pattern_mask,   # which patterns in a batch have correct number of panels? 
-            num_edges_in_correct / correct_pattern_mask.sum()  # edges for correct patterns
+            num_edges_in_correct / correct_pattern_mask.sum() if correct_pattern_mask.sum() > 0 else torch.tensor(0.)  # edges for correct patterns
         )
     
 
@@ -253,6 +253,9 @@ class PanelVertsL2():
                 correct_panel_errors.append(panel_errors[-1])
         
         # mean of errors per panel
+        if len(panel_errors) == 0:
+            zero = torch.tensor(0., device=predicted_outlines.device)
+            return zero, None
         if panel_mask is not None and len(correct_panel_errors):
             return sum(panel_errors) / len(panel_errors), sum(correct_panel_errors) / len(correct_panel_errors)
         else:

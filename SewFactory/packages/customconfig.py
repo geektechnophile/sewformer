@@ -13,7 +13,10 @@ import sys
 if sys.version_info.major >= 3:  # prevent from loading within Maya -- Py2.7 compatibility
     import platform
     import json
-    import psutil
+    try:
+        import psutil
+    except ImportError:  # optional: only used by add_sys_info()
+        psutil = None
     if 'win' in platform.system() or 'Win' in platform.system():
         import wmi  # pip install wmi
 
@@ -191,7 +194,7 @@ class Properties():
         self.properties['system_info']['platform-version'] = platform.version()
         self.properties['system_info']['architecture'] = platform.machine()
         self.properties['system_info']['processor'] = platform.processor()
-        self.properties['system_info']['ram'] = str(round(psutil.virtual_memory().total / (1024.0 ** 3))) + " GB"
+        self.properties['system_info']['ram'] = str(round(psutil.virtual_memory().total / (1024.0 ** 3))) + " GB" if psutil is not None else "unknown"
 
         if 'win' in platform.system() or 'Win' in platform.system():
             # only works on WIndows machines
@@ -256,6 +259,9 @@ class Properties():
 
     def __getitem__(self, key):
         return self.properties[key]
+
+    def get(self, key, default=None):
+        return self.properties.get(key, default)
 
     def __setitem__(self, key, value):
         self.properties[key] = value

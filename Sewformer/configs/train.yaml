@@ -114,6 +114,8 @@ trainer:
     patience: 50
   with_visualization: true  # Log visualizations of predicted sewing patterns
   return_stitches: true
+  num_workers: 0  # >0 on Linux speeds up loading; 0 works everywhere (Windows/macOS too)
+  multiprocess: false  # set true automatically with `train.py --distributed` (torchrun)
 
 
 

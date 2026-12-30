@@ -13,15 +13,25 @@ from torch.utils.data import DataLoader, Dataset, Subset
 from torchvision.io import read_image
 import torchvision.transforms as T
 
-# Do avoid a need for changing Evironmental Variables outside of this script
-import os,sys
+# Make `customconfig` / `pattern` (SewFactory/packages) importable regardless
+# of the current working directory.  Layout: <repo>/Sewformer/data/dataset.py,
+# <repo>/SewFactory/packages.
+import os,sys, copy
 currentdir = os.path.dirname(os.path.realpath(__file__))
-parentdir = os.path.dirname(currentdir)
-sys.path.insert(0, parentdir) 
-root_path = os.path.dirname(os.path.dirname(os.path.abspath(parentdir)))
-pkg_path = "{}/SewFactory/packages".format(root_path)
-print(pkg_path)
-sys.path.insert(0, pkg_path)
+parentdir = os.path.dirname(currentdir)          # <repo>/Sewformer
+root_path = os.path.dirname(os.path.abspath(parentdir))  # <repo>
+pkg_path = os.path.join(root_path, "SewFactory", "packages")
+for _p in (parentdir, pkg_path):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+
+def _resolve_panel_file(classes_file):
+    """Resolve a panel_classes path given relative to cwd or Sewformer/."""
+    if classes_file is None or os.path.isabs(classes_file) or os.path.exists(classes_file):
+        return classes_file
+    candidate = os.path.join(parentdir, classes_file)
+    return candidate if os.path.exists(candidate) else classes_file
 
 # My modules
 from customconfig import Properties
@@ -51,7 +61,7 @@ class GarmentDetrDataset(Dataset):
                 self.dataset_start_ids.append((folder, len(self.datapoints_names)))
                 if os.path.exists(os.path.join(self.root_path, folder, "renders")):
                     gt_folder = os.path.join(self.root_path, folder, "static")
-                    img_names = [os.path.join(self.sim_root, folder, fn) for fn in os.listdir(os.path.join(self.root_path, folder, "renders")) if fn.endswith(".png")]
+                    img_names = [os.path.join(self.sim_root or self.root_path, folder, fn) for fn in os.listdir(os.path.join(self.root_path, folder, "renders")) if fn.lower().endswith((".png", ".jpg", ".jpeg"))]
                     for img_name in img_names:
                         if os.path.exists(img_name):
                             merge_names = [(img_name, None, gt_folder)]
@@ -66,6 +76,12 @@ class GarmentDetrDataset(Dataset):
         self.dataset_start_ids.append((None, len(self.datapoints_names)))
         self.config['size'] = len(self)
         print("GarmentDetrDataset::Info::Total valid datanames is {}".format(self.config['size']))
+        if len(self) == 0:
+            raise RuntimeError(
+                'GarmentDetrDataset::Error::no datapoints found under root_dir={!r} (sim_root={!r}). '
+                'Expected one subfolder per garment containing renders/ (filenames) and static/ '
+                '(spec_config.json, static__body_info.json, <template>_specification.json), with the '
+                'images themselves under sim_root/<garment>/. See ReadMe.md.'.format(self.root_path, self.sim_root))
 
         self.gt_cached, self.gt_caching = {}, gt_caching
         self.feature_cached, self.feature_caching = {}, feature_caching
@@ -83,16 +99,53 @@ class GarmentDetrDataset(Dataset):
         self.gt_jsons = {"spec_dict":{}, "specs":{}}
 
         # Load panel classifier
-        if self.config['panel_classification'] is not None:
+        if self.config.get('panel_classification') is not None:
+            self.config['panel_classification'] = _resolve_panel_file(self.config['panel_classification'])
             self.panel_classifier = PanelClasses(self.config['panel_classification'])
             self.config.update(max_pattern_len=len(self.panel_classifier))
         else:
             raise RuntimeError('GarmentDetrDataset::Error::panel_classification not found')
     
+    @classmethod
+    def for_inference(cls, config):
+        """Lightweight dataset object for converting predictions to patterns.
+
+        Carries the panel classifier and standardization stats from the
+        config without scanning a SewFactory dataset root (real-image
+        inference needs no dataset at all).
+        """
+        obj = cls.__new__(cls)
+        obj.root_path = ""
+        obj.sim_root = ""
+        obj.config = {}
+        obj.update_config(copy.deepcopy(config))
+        obj.config['class'] = cls.__name__
+        obj.datapoints_names = []
+        obj.dataset_start_ids = [(None, 0)]
+        obj.gt_cached, obj.gt_caching = {}, False
+        obj.feature_cached, obj.feature_caching = {}, False
+        obj.color_transform = None
+        obj.geo_tranform = None
+        obj.img_transform = None
+        obj.transforms = []
+        obj.is_train = False
+        obj.gt_jsons = {"spec_dict": {}, "specs": {}}
+        if obj.config.get('panel_classification') is not None:
+            obj.config['panel_classification'] = _resolve_panel_file(obj.config['panel_classification'])
+            obj.panel_classifier = PanelClasses(obj.config['panel_classification'])
+            obj.config.update(max_pattern_len=len(obj.panel_classifier))
+            # sizes the pattern converter needs for un-padding predictions
+            obj.config.setdefault('max_panel_len', 14)
+        else:
+            raise RuntimeError('GarmentDetrDataset.for_inference::Error::panel_classification is required by the model config')
+        return obj
+
     def invalid_lists(self):
         invalid_fn = "./utilities/invalid_files.txt"
-        with open(invalid_fn, "r") as f:
-            invalid_lst = f.readlines()
+        invalid_lst = []
+        if os.path.exists(invalid_fn):
+            with open(invalid_fn, "r") as f:
+                invalid_lst = f.readlines()
         invalid_lst = [fn.strip() for fn in invalid_lst]
         invalid_lst.append("tee_SHPNN0VX1Z_wb_pants_straight_UBP5W37LKV")
         invalid_lst.append("jumpsuit_sleeveless_QI8XX8SQAQ")
@@ -225,12 +278,16 @@ class GarmentDetrDataset(Dataset):
         name = os.path.basename(os.path.dirname(gt_folder))
         folder = os.path.dirname(gt_folder)
 
-        if "use_smpl_loss" in self.config and  self.config["use_smpl_loss"]:
+        if "use_smpl_loss" in self.config and self.config["use_smpl_loss"]:
             smpl_pos_fn = self.get_smpl_pose_fn(datapoint_name, gt_folder)
-            smpl_joint_pose = json.load(open(smpl_pos_fn, "r"))["pose"]
-            smpl_joint_pose = [euler_angle_to_rot_6d(p) for p in smpl_joint_pose[1:23]]
-            smpl_joint_pose = np.array(smpl_joint_pose).squeeze()
-            ground_truth.update({"smpl_joints": smpl_joint_pose})
+            if smpl_pos_fn is not None and os.path.exists(smpl_pos_fn):
+                with open(smpl_pos_fn, "r") as f:
+                    pose = json.load(f)["pose"]
+                if len(pose) >= 23:
+                    smpl_joint_pose = [euler_angle_to_rot_6d(p) for p in pose[1:23]]
+                    smpl_joint_pose = np.array(smpl_joint_pose).squeeze()
+                    ground_truth.update({"smpl_joints": smpl_joint_pose})
+            # missing pose file: skip smpl_joints silently (criterion checks for the key)
         
         if self.is_train and self.config["augment"]:
             img_tensor = self.img_transform(self.geo_tranform(img))
@@ -260,7 +317,9 @@ class GarmentDetrDataset(Dataset):
     
     def _swap_name(self, name):
         # sim root to original root
-        name = name.replace(self.sim_root, self.root_path).split('/')
+        if self.sim_root:
+            name = name.replace(str(self.sim_root), str(self.root_path))
+        name = name.split('/')
         return '/'.join(name[:-1] + ["renders"] + name[-1:])
     
     def _load_gt_folders_from_indices(self, indices):
@@ -268,6 +327,8 @@ class GarmentDetrDataset(Dataset):
         return list(set(gt_folders))
     
     def get_smpl_pose_fn(self, datapoint_name, gt_folder):
+        if not datapoint_name:
+            return None
         return os.path.join(os.path.dirname(gt_folder), "poses", os.path.basename(datapoint_name).split("_")[0] + "__body_info.json")
 
     
@@ -480,15 +541,22 @@ class GarmentDetrDataset(Dataset):
         return stitch_edges * stitch_edge_mask, stitch_edge_mask, reindex_stitches
     
     @staticmethod
-    def split_pos_neg_pairs(stitches, num_max_edges=3000):
+    def split_pos_neg_pairs(stitches, num_max_edges=1000):
         stitch_ind = np.triu_indices_from(stitches[0], 1)
         pos_ind = [[stitch_ind[0][i], stitch_ind[1][i]] for i in range(stitch_ind[0].shape[0]) if stitches[0, stitch_ind[0][i], stitch_ind[1][i]]]
         neg_ind = [[stitch_ind[0][i], stitch_ind[1][i]] for i in range(stitch_ind[0].shape[0]) if not stitches[0, stitch_ind[0][i], stitch_ind[1][i]]]
 
-        assert len(neg_ind) >= num_max_edges
-        neg_ind = neg_ind[:num_max_edges]
-        pos_inds = np.expand_dims(np.array(pos_ind), axis=1)
-        neg_inds = np.repeat(np.expand_dims(np.array(neg_ind), axis=0), repeats=pos_inds.shape[0], axis=0)
+        if len(pos_ind) == 0:
+            return np.zeros((0, num_max_edges + 1, 2), dtype=np.int64)
+        # fixed-size negative set per sample so batches collate (pad by repeating)
+        if len(neg_ind) == 0:
+            neg_ind = [[0, 0]] * num_max_edges
+        elif len(neg_ind) < num_max_edges:
+            neg_ind = neg_ind + [neg_ind[0]] * (num_max_edges - len(neg_ind))
+        else:
+            neg_ind = neg_ind[:num_max_edges]
+        pos_inds = np.expand_dims(np.array(pos_ind, dtype=np.int64), axis=1)
+        neg_inds = np.repeat(np.expand_dims(np.array(neg_ind, dtype=np.int64), axis=0), repeats=pos_inds.shape[0], axis=0)
         indices = np.concatenate((pos_inds, neg_inds), axis=1)
         return indices
     
@@ -539,10 +607,16 @@ class GarmentDetrDataset(Dataset):
             idx = idx.tolist()
         datapoint_name, smpl_name, gt_folder = self.datapoints_names[idx]
         data_prop_fn = os.path.join(os.path.dirname(gt_folder), "data_props.json")
-        with open(data_prop_fn, 'r') as f:
-            data_props = json.load(f)
-        pose_fbx = data_props["body"]["name"].replace(data_props["body_path"] + "\\", "")
-        spec_fns = list(data_props["garments"]["config"]["pattern_specs"].values())
+        try:
+            with open(data_prop_fn, 'r') as f:
+                data_props = json.load(f)
+            pose_fbx = data_props["body"]["name"].replace(data_props.get("body_path", "") + "\\", "")
+            spec_fns = list(data_props["garments"]["config"]["pattern_specs"].values())
+        except Exception:
+            # minimal/local datasets may not carry data_props.json; the
+            # garment folder name is a usable fallback identifier.
+            pose_fbx = os.path.basename(os.path.dirname(gt_folder))
+            spec_fns = []
         return pose_fbx, spec_fns, (datapoint_name, gt_folder)
     
     def _unpad(self, element, tolerance=1.e-5):
@@ -608,33 +682,52 @@ class GarmentDetrDataset(Dataset):
     
     @staticmethod
     def prediction_to_stitches(free_mask_logits, similarity_matrix, return_stitches=False):
-        free_mask = (torch.sigmoid(free_mask_logits.squeeze(-1)) > 0.5).flatten()
+        """Greedy stitch matching from edge-classification + similarity outputs.
+
+        Returns an int64 array of shape (2, N) (canonical layout used by
+        ``pattern_from_tensors`` and the GT stitch tensors), or None when
+        no stitches were predicted.
+        """
+        similarity = similarity_matrix.detach().clone() if torch.is_tensor(similarity_matrix) else torch.as_tensor(similarity_matrix)
+        if similarity.dim() == 3 and similarity.shape[0] == 1:
+            similarity = similarity[0]  # accept batched (1, N, N) as well as (N, N)
+        free_mask = (torch.sigmoid(free_mask_logits.squeeze(-1)) > 0.5).flatten().cpu()
+        n_edges = similarity.shape[0]
         if not return_stitches:
-            simi_matrix = similarity_matrix + similarity_matrix.transpose(0, 1)
-            simi_matrix = torch.masked_fill(simi_matrix, (~free_mask).unsqueeze(0), -float("inf"))
-            simi_matrix = torch.masked_fill(simi_matrix, (~free_mask).unsqueeze(-1), 0)
-            num_stitches = free_mask.nonzero().shape[0] // 2
+            if free_mask.numel() != n_edges:
+                # similarity over a subset of edges (top-k): restrict the mask
+                free_mask = free_mask[:n_edges]
+            simi_matrix = similarity.clone()
+            keep = free_mask.bool()
+            simi_matrix = simi_matrix.masked_fill(~keep.unsqueeze(0), -float("inf"))
+            simi_matrix = simi_matrix.masked_fill(~keep.unsqueeze(-1), -float("inf"))
+            num_stitches = int(keep.sum().item()) // 2
         else:
-            simi_matrix = similarity_matrix
+            simi_matrix = similarity.clone()
             num_stitches = simi_matrix.shape[0] // 2
-        simi_matrix = torch.triu(simi_matrix, diagonal=1)
+        simi_matrix = torch.triu(simi_matrix.cpu(), diagonal=1)
+
         stitches = []
-        
-        for i in range(num_stitches):
-            index = (simi_matrix == torch.max(simi_matrix)).nonzero()
-            stitches.append((index[0, 0].cpu().item(), index[0, 1].cpu().item()))
-            simi_matrix[index[0, 0], :] = -float("inf")
-            simi_matrix[index[0, 1], :] = -float("inf")
-            simi_matrix[:, index[0, 0]] = -float("inf")
-            simi_matrix[:, index[0, 1]] = -float("inf")
-        
+        for _ in range(num_stitches):
+            if not torch.isfinite(simi_matrix).any():
+                break
+            max_val = torch.max(simi_matrix)
+            if not torch.isfinite(max_val):
+                break
+            index = (simi_matrix == max_val).nonzero()
+            i0, i1 = int(index[0, 0].item()), int(index[0, 1].item())
+            if i0 == i1:
+                simi_matrix[i0, i1] = -float("inf")
+                continue
+            stitches.append((i0, i1))
+            simi_matrix[i0, :] = -float("inf")
+            simi_matrix[i1, :] = -float("inf")
+            simi_matrix[:, i0] = -float("inf")
+            simi_matrix[:, i1] = -float("inf")
+
         if len(stitches) == 0:
-            stitches = None
-        else:
-            stitches = np.array(stitches)
-            if stitches.shape[0] != 2:
-                stitches = np.transpose(stitches, (1, 0))
-        return stitches
+            return None
+        return np.array(stitches, dtype=np.int64).T  # (2, N)
 
 
     def save_gt_batch_imgs(self, gt_batch, datanames, data_folders, save_to):
@@ -643,52 +736,54 @@ class GarmentDetrDataset(Dataset):
             gt = {}
             for key in gt_batch:
                 gt[key] = gt_batch[key][idx]
-                if (('order_matching' in self.config and self.config['order_matching'])
-                    or 'origin_matching' in self.config and self.config['origin_matching']
-                    or not self.gt_caching):
-                    print(f'{self.__class__.__name__}::Warning::Propagating '
-                        'information from GT on prediction is not implemented in given context')
-                else:
-                    if self.gt_caching and folder + '/static' in self.gt_cached:
-                        gtc = self.gt_cached[folder + '/static']
-                    else:
-                        gtc = self._load_ground_truth(folder + "/static")
+            # propagate any GT fields missing from the prediction batch
+            if self.gt_caching:
+                try:
+                    gtc = self.gt_cached.get(folder + '/static') or self._load_ground_truth(folder + "/static")
                     for key in gtc:
                         if key not in gt:
                             gt[key] = gtc[key]
-            
+                except Exception as e:
+                    print(f'{self.__class__.__name__}::Warning::could not load GT for {folder}: {e}')
+
             # Transform to pattern object
-            pname = os.path.basename(folder) + "__" + os.path.basename(name.replace(".png", ""))
+            pname = os.path.basename(folder) + "__" + os.path.basename(str(name).replace(".png", ""))
             pattern = self._pred_to_pattern(gt, pname)
 
-            try: 
-                # log gt number of panels
-                # pattern.spec['properties']['correct_num_panels'] = gtc['num_panels']
+            try:
                 final_dir = pattern.serialize(save_to, to_subfolder=True, tag=f'_gt_')
-            except (RuntimeError, InvalidPatternDefError, TypeError) as e:
+            except Exception as e:
                 print('GarmentDetrDataset::Error::{} serializing skipped: {}'.format(name, e))
                 continue
 
             final_file = pattern.name + '_gt__pattern.png'
             gt_imgs.append(Path(final_dir) / final_file)
         return gt_imgs
-    
-    def save_prediction_single(self, prediction, dataname="outside_dataset", save_to=None, return_stitches=False):
-        
 
-        for key in prediction.keys():
-            prediction[key] = prediction[key][0]
-        
+    def save_prediction_single(self, prediction, dataname="outside_dataset", save_to=None, return_stitches=False):
+        # work on a copy: _pred_to_pattern converts tensors to numpy in place
+        prediction = dict(prediction)
+        for key in list(prediction.keys()):
+            value = prediction[key]
+            if torch.is_tensor(value) and value.dim() > 0:
+                prediction[key] = value[0]
+
         pattern = self._pred_to_pattern(prediction, dataname, return_stitches=return_stitches)
-        try: 
-            final_dir = pattern.serialize(save_to, to_subfolder=True, tag='_predicted_single_')
-        except (RuntimeError, InvalidPatternDefError, TypeError) as e:
+        save_to = save_to or 'outputs'
+        final_dir = Path(save_to) / pattern.name
+        try:
+            final_dir = Path(pattern.serialize(save_to, to_subfolder=True, tag='_predicted_single_'))
+        except Exception as e:
             print('GarmentDetrDataset::Error::{} serializing skipped: {}'.format(dataname, e))
+            try:
+                final_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
 
         final_file = pattern.name + '_predicted__pattern.png'
         prediction_img = Path(final_dir) / final_file
-        
-        return pattern.pattern['panel_order'], pattern.pattern['new_panel_ids'], prediction_img
+
+        return pattern.pattern.get('panel_order'), pattern.pattern.get('new_panel_ids'), prediction_img
 
 
     def save_prediction_batch(self, predictions, datanames, data_folders, 
@@ -727,7 +822,12 @@ class GarmentDetrDataset(Dataset):
                 if "edge_cls" in prediction and "edge_similarity" in prediction:
                     print("Use the predicted stitch infos ")
                 else:
-                    gt = self.gt_cached[folder + '/static']
+                    gt = self.gt_cached.get(folder + '/static')
+                    if gt is None:
+                        try:
+                            gt = self._load_ground_truth(folder + "/static")
+                        except Exception:
+                            gt = {}
                     for key in gt:
                         if key not in prediction:
                             prediction[key] = gt[key]
@@ -749,11 +849,20 @@ class GarmentDetrDataset(Dataset):
                 continue
             final_file = pattern.name + '_predicted__pattern.png'
             prediction_imgs.append(Path(final_dir) / final_file)
-            # save input img
-            T.ToPILImage()(prediction["input"]).save(os.path.join(final_dir, "input.png")) 
-            shutil.copy2(name, str(final_dir))
-            # shutil.copy2(name.replace(".png", "cam_pos.json"), str(final_dir))
-            shutil.copy2(os.path.join(folder, "static", "spec_config.json"), str(final_dir))
+            # save input img (only when provided / present)
+            if prediction.get("input") is not None:
+                try:
+                    T.ToPILImage()(prediction["input"]).save(os.path.join(final_dir, "input.png"))
+                except Exception as e:
+                    print('save_prediction_batch::Warning::could not save input.png: {}'.format(e))
+            if name and os.path.exists(str(name)):
+                try:
+                    shutil.copy2(name, str(final_dir))
+                except Exception as e:
+                    print('save_prediction_batch::Warning::could not copy {}: {}'.format(name, e))
+            spec_cfg = os.path.join(folder, "static", "spec_config.json")
+            if os.path.exists(spec_cfg):
+                shutil.copy2(spec_cfg, str(final_dir))
 
             # copy originals for comparison
             data_prop_file = os.path.join(folder, "data_props.json")
@@ -768,16 +877,20 @@ class GarmentDetrDataset(Dataset):
         gt_shifts = self.config['standardize']['gt_shift']
         gt_scales = self.config['standardize']['gt_scale']
 
+        prediction = dict(prediction)
         for key in gt_shifts:
-            if key == 'stitch_tags':  
+            if key == 'stitch_tags':
                 # ignore stitch tags update if explicit tags were not used
                 continue
-            
-            pred_numpy = prediction[key].detach().cpu().numpy()
-            if key == 'outlines' and len(pred_numpy.shape) == 2: 
+            if key not in prediction:
+                continue
+
+            value = prediction[key]
+            pred_numpy = value.detach().cpu().numpy() if torch.is_tensor(value) else np.asarray(value)
+            if key == 'outlines' and len(pred_numpy.shape) == 2:
                 pred_numpy = pred_numpy.reshape(self.config["max_pattern_len"], self.config["max_panel_len"], 4)
 
-            prediction[key] = pred_numpy * gt_scales[key] + gt_shifts[key]
+            prediction[key] = pred_numpy * np.asarray(gt_scales[key], dtype=np.float64) + np.asarray(gt_shifts[key], dtype=np.float64)
 
         # recover stitches
         if 'stitches' in prediction:  # if somehow prediction already has an answer
@@ -809,13 +922,15 @@ class GarmentDetrDataset(Dataset):
 
 if __name__ == '__main__':
     from data.wrapper import RealisticDatasetDetrWrapper
-    import pdb; pdb.set_trace()
     system = Properties('./system.json')
-    start_config = {"panel_classification": "./data_configs/panel_classes_condenced.json",
+    start_config = {"panel_classification": "./assets/data_configs/panel_classes_condenced.json",
+                    "filter_by_params": "./assets/data_configs/param_filter.json",
                     "max_pattern_len": 23, "max_panel_len": 14, "max_num_stitches": 28,
                     "max_stitch_edges": 56, "element_size": 4, "rotation_size": 4, "translation_size": 3,
-                    "use_sim": True, "use_smpl_loss": True, "augment": True}
-    dataset = GarmentDetrDataset(system['datasets_path'], None, start_config)
+                    "use_sim": True, "use_smpl_loss": True, "augment": True,
+                    "standardize": {"gt_shift": {"outlines": [0., 0., 0, 0], "rotations": [-0.38268343, -0.9238795, -1., 0.]},
+                                    "gt_scale": {"outlines": [26.674109, 29.560705, 1, 1], "rotations": [1.3826834, 1.9238795, 1.2877939, 1.]}}}
+    dataset = GarmentDetrDataset(system['datasets_path'], system.get('sim_root'), start_config)
     example_data = dataset[0]
     split_info = {"type": "percent", "split_on": "folder", "valid_per_type": 5, "test_per_type": 10}
     datawrapper = RealisticDatasetDetrWrapper(dataset, batch_size=64)

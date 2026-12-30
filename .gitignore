@@ -1,2 +1,12 @@
 *.pth
-__pycache__
+__pycache__/
+.venv/
+outputs/
+garment_outputs/
+wandb/
+wandb_local/
+Sewformer/data/smoke/
+Sewformer/data/sewfactory/
+Sewformer/data/sewfactory_sim/
+Sewformer/data_configs/
+*.egg-info/

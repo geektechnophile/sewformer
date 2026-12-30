@@ -16,6 +16,8 @@ def eval_detr_metrics(model, criterion, data_warpper, rank=0, section='test'):
 
     with torch.no_grad():
         loader = data_warpper.get_loader(data_section=section)
+        if loader is None:
+            raise ValueError(f"eval_detr_metrics::no loader for section {section!r}; run new_loaders/load_split first")
         print("eval on {}, len = {}".format(section, len(loader)))
         return _eval_detr_metrics_per_loader(model, criterion, loader, device)
 

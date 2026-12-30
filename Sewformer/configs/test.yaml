@@ -8,6 +8,7 @@ experiment:
   run_name: Detr2d-V6-final-dif-ce-focal-schd-agp
   run_id: 
   local_dir: ./garment_outputs/Detr2d-V6-final-dif-ce-focal-schd-agp
+  is_training: False
 
 # ----- Dataset-related properties -----
 dataset:
@@ -52,6 +53,11 @@ data_split:
 
 # ----- Network Architecture --------
 NN:
+  # Checkpoint path resolution (first existing wins):
+  #   --checkpoint PATH  >  $SEWFORMER_CHECKPOINT  >  "checkpoint" in system.json
+  #   > NN.pre-trained below  >  assets/ckpts/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth
+  # Point system.json "checkpoint" at your local file, e.g.
+  #   ~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth
   pre-trained: ./assets/ckpts/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth
   step-trained: 
 
@@ -115,3 +121,4 @@ trainer:
     patience: 50
   with_visualization: True  # Log visualizations of predicted sewing patterns
   return_stitches: false
+  num_workers: 0  # set >0 on Linux for faster data loading; 0 is the portable default

@@ -35,7 +35,9 @@ def _dict_to_tensors(dict_obj):  # helper
             elif isinstance(value, str):  # no changes for strings
                 new_dict[key] = value
             elif isinstance(value, np.ndarray):
-                new_dict[key] = torch.from_numpy(value)
+                # torch.tensor copies (from_numpy shares memory and warns on
+                # read-only arrays produced e.g. by np.load / slicing)
+                new_dict[key] = torch.tensor(value)
 
                 # TODO more stable way of converting the types (or detecting ints)
                 if value.dtype not in [int, np.int64, bool]:
@@ -181,10 +183,9 @@ class Normalize(object):
     def __init__(self, mean, std):
         self.mean = mean
         self.std = std
-    
+
     def __call__(self, img):
-        image = F.normalize(image, mean=self.mean, std=self.std)
-        return image 
+        return F.normalize(img, mean=self.mean, std=self.std)
 
 class Compose(object):
     def __init__(self, transforms):
@@ -210,7 +211,6 @@ def tv_make_color_img_transforms():
     ])
 
 def tv_make_geo_img_transforms(color=0):
-    print(color)
     return T.RandomApply(transforms= [
         T.RandomPerspective(distortion_scale=0.2, p=0.8, fill=color),
         T.RandomRotation(degrees=(0, 45), fill=color),
@@ -224,6 +224,13 @@ def tv_make_img_transforms():
         T.Resize(384),
         T.ToTensor()
     ])
+
+def make_image_transforms():
+    """Single-image transform mirroring the training pipeline
+    (CenterCrop(400) -> Resize(384) -> tensor in [0, 1]; no mean/std
+    normalisation, matching tv_make_img_transforms)."""
+    return tv_make_img_transforms()
+
 
 def denormalize_img_transforms(mean=torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32), 
                               std=torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32)):

@@ -118,7 +118,7 @@ class GarmentDETRv6(nn.Module):
                 num_edges = (pred_edge_prob > 0.5).sum(dim=1).max().item()
                 num_edges = num_edges + 1 if num_edges % 2 != 0 else num_edges
             
-            stitch_edges = torch.argsort(pred_edge_prob, dim=1)[:, :num_edges]
+            stitch_edges = torch.argsort(pred_edge_prob, dim=1, descending=True)[:, :num_edges]
             # use_gt = random.random() < self.edge_kwargs["gt_prob"] if "gt_prob" in self.edge_kwargs else False
             
             if gt_stitches is not None:
@@ -160,6 +160,8 @@ class StitchLoss():
         self.loss = nn.BCEWithLogitsLoss()
 
     def __call__(self, similarity_matrix, gt_pos_neg_indices):
+        if gt_pos_neg_indices is None or torch.as_tensor(gt_pos_neg_indices).numel() == 0 or torch.as_tensor(gt_pos_neg_indices).shape[0] == 0:
+            return None, None
         simi_matrix = similarity_matrix.reshape(-1, similarity_matrix.shape[-1])
         tmp = simi_matrix[gt_pos_neg_indices[:, :, 0]]
         simi_res = torch.gather(tmp, -1, gt_pos_neg_indices[:, :, 1].unsqueeze(-1)) / 0.01
@@ -266,20 +268,25 @@ class SetCriterionWithOutMatcher(nn.Module):
             bs, q = outputs["outlines"].shape[0], outputs["rotations"].shape[1]
             st_edge_pres, st_edge_recls, st_edge_f1s, st_precs, st_recls, st_f1s, st_adj_precs, st_adj_recls, st_adj_f1s = [], [], [], [], [], [], [], [], []
             
-            # import pdb; pdb.set_trace()
 
             for b in range(bs):
                 edge_cls_gt = (~ground_truth["free_edges_mask"][b]).flatten()
                 edge_cls_pr = (F.sigmoid(outputs["edge_cls"][b].squeeze(-1)) > 0.5).flatten()
-                cls_rept = classification_report(edge_cls_gt.detach().cpu().numpy(), edge_cls_pr.detach().cpu().numpy(), labels=[0,1])
-                strs = cls_rept.split("\n")[3].split()
-                st_edge_precision, st_edge_recall, st_edge_f1_score = float(strs[1]), float(strs[2]), float(strs[3])
+                try:
+                    cls_rept = classification_report(edge_cls_gt.detach().cpu().numpy(), edge_cls_pr.detach().cpu().numpy(), labels=[0,1], zero_division=0)
+                    strs = cls_rept.split("\n")[3].split()
+                    st_edge_precision, st_edge_recall, st_edge_f1_score = float(strs[1]), float(strs[2]), float(strs[3])
+                except Exception:
+                    st_edge_precision, st_edge_recall, st_edge_f1_score = 0.0, 0.0, 0.0
                 edge_similarity = outputs["edge_similarity"][b]
 
                 st_cls_pr = (F.sigmoid(outputs["edge_similarity"][b].squeeze(-1)) > 0.5).flatten()
-                stitch_cls_rept = classification_report(st_cls_pr.detach().cpu().numpy(), ground_truth["stitch_adj"][b].flatten().detach().cpu().numpy(), labels=[0, 1])
-                strs = stitch_cls_rept.split("\n")[3].split()
-                st_adj_edge_precision, st_adj_edge_recall, st_adj_edge_f1_score = float(strs[1]), float(strs[2]), float(strs[3])
+                try:
+                    stitch_cls_rept = classification_report(st_cls_pr.detach().cpu().numpy(), ground_truth["stitch_adj"][b].flatten().detach().cpu().numpy(), labels=[0, 1], zero_division=0)
+                    strs = stitch_cls_rept.split("\n")[3].split()
+                    st_adj_edge_precision, st_adj_edge_recall, st_adj_edge_f1_score = float(strs[1]), float(strs[2]), float(strs[3])
+                except Exception:
+                    st_adj_edge_precision, st_adj_edge_recall, st_adj_edge_f1_score = 0.0, 0.0, 0.0
 
                 st_adj_precs.append(st_adj_edge_precision)
                 st_adj_recls.append(st_adj_edge_recall)
@@ -330,7 +337,7 @@ class SetCriterionWithOutMatcher(nn.Module):
         false_neg = len(gt_stitches) - (gt_stitches == -1).sum() / 2  - true_pos
 
         precision = true_pos / (true_pos + false_pos + 1e-6)
-        recall = true_pos / (true_pos + false_neg)
+        recall = true_pos / (true_pos + false_neg + 1e-6)
         f1_score = 2 * precision * recall / (precision + recall + 1e-6)
         return precision, recall, f1_score
     
@@ -351,9 +358,45 @@ class SetCriterionWithOutMatcher(nn.Module):
             self.composed_loss.eval()
             
 
+
+def _panel_query_count(dataset_cfg):
+    """Number of panel queries = number of condensed panel classes.
+
+    The dataset overwrites max_pattern_len with len(PanelClasses) during
+    training; when the model is built without a dataset (inference) derive
+    it directly from panel_classification so the checkpoint shapes match.
+    Note NN.num_queries in the yaml is unused by this builder.
+    """
+    import json as _json
+    import os as _os
+    classes_file = dataset_cfg.get("panel_classification")
+    if classes_file:
+        candidates = [classes_file]
+        here = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        candidates.append(_os.path.join(here, classes_file))
+        for cand in candidates:
+            if _os.path.exists(cand):
+                with open(cand) as f:
+                    return len(_json.load(f))
+    num = dataset_cfg.get("max_pattern_len")
+    if num is None:
+        raise ValueError("build::cannot determine panel query count: set dataset.max_pattern_len or dataset.panel_classification")
+    return int(num)
+
+
+def _pick_build_device(args):
+    if not torch.cuda.is_available():
+        return torch.device("cpu")
+    configured = args.get("trainer", {}).get("devices") if isinstance(args.get("trainer"), dict) else None
+    first = configured[0] if isinstance(configured, (list, tuple)) and len(configured) > 0 else 0
+    if isinstance(first, int):
+        return torch.device("cuda", first)
+    return torch.device(str(first))
+
+
 def build(args):
-    num_classes = args["dataset"]["max_pattern_len"]
-    devices = torch.device(args["trainer"]["devices"][0] if isinstance(args["trainer"]["devices"], list) else args["trainer"]["devices"])
+    num_classes = _panel_query_count(args["dataset"])
+    devices = _pick_build_device(args)
     backbone = build_backbone(args)
     panel_transformer = build_transformer(args)
 

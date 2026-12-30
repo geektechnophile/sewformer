@@ -13,43 +13,52 @@ from torch.utils.data import DataLoader, Subset
 import data.transforms as transforms
 
 def collate_fn(batches):
-    # start_time = time.time()
-    if isinstance(batches[0]["ground_truth"], dict):
+    """Collate GarmentDetrDataset samples into a batch dict.
+
+    Ground-truth tensors are stacked; ``label_indices`` first-column edge
+    ids are offset by sample so they index into the flattened
+    (batch * max_stitch_edges) similarity matrix used by StitchLoss.
+    """
+    if not isinstance(batches[0].get("ground_truth"), dict):
         bdict = {key: [] for key in batches[0].keys()}
-        bdict["ground_truth"] = {key:[] for key in batches[0]["ground_truth"]}
-        cum_sum = 56
-        for i, batch in enumerate(batches):
-            for key, val in batch.items():
-                if key in ["image", "name", "data_folder", "img_fn"]:
-                    bdict[key].append(val)
-                else:
-                    for k, v in batch["ground_truth"].items():
-                        if k != "label_indices":
-                            bdict["ground_truth"][k].append(v)
-                        else:
-                            new_label_indices = v.clone()
-                            new_label_indices[:, :, 0] += cum_sum * i
-                            bdict["ground_truth"][k].append(new_label_indices)
-        
-        for key in bdict.keys():
-            if key == "image":
-                bdict[key] = torch.stack(bdict[key])
-            elif key == "ground_truth":
-                for k in bdict[key]:
-                    if k in ["label_indices", "masked_stitches", "stitch_edge_mask", "reindex_stitches"]:
-                        bdict[key][k] = torch.vstack(bdict[key][k])
-                    else:
-                        bdict[key][k] = torch.stack(bdict[key][k])
-        # print("collate_fn: {}".format(time.time() - start_time))
-        return bdict
-    else:
-        bdict = {key: [] for key in batches[0].keys()}
-        for i, batch in enumerate(batches):
+        for batch in batches:
             for key, val in batch.items():
                 bdict[key].append(val)
         bdict["features"] = torch.stack(bdict["features"])
         bdict["ground_truth"] = torch.stack(bdict["ground_truth"])
         return bdict
+
+    gt_keys = list(batches[0]["ground_truth"].keys())
+    # number of stitched-edge slots per sample drives the label offset
+    cum_sum = 56
+    if "masked_stitches" in gt_keys:
+        first = batches[0]["ground_truth"]["masked_stitches"]
+        cum_sum = int(torch.as_tensor(first).shape[-1]) if hasattr(first, "shape") else 56
+
+    bdict = {"image": [b["image"] for b in batches],
+             "name": [b.get("name") for b in batches],
+             "data_folder": [b.get("data_folder") for b in batches],
+             "img_fn": [b.get("img_fn") for b in batches],
+             "ground_truth": {key: [] for key in gt_keys}}
+
+    for i, batch in enumerate(batches):
+        gt = batch["ground_truth"]
+        for key in gt_keys:
+            value = gt.get(key)
+            if key == "label_indices" and value is not None:
+                value = torch.as_tensor(value).clone()
+                if value.numel() > 0:
+                    value[:, :, 0] += cum_sum * i
+            bdict["ground_truth"][key].append(value)
+
+    bdict["image"] = torch.stack([torch.as_tensor(v) for v in bdict["image"]])
+    for key in gt_keys:
+        values = bdict["ground_truth"][key]
+        if key in ["label_indices", "masked_stitches", "stitch_edge_mask", "reindex_stitches"]:
+            bdict["ground_truth"][key] = torch.vstack([torch.as_tensor(v) for v in values])
+        else:
+            bdict["ground_truth"][key] = torch.stack([torch.as_tensor(v) for v in values])
+    return bdict
 
 
 class RealisticDatasetDetrWrapper(object):
@@ -97,47 +106,45 @@ class RealisticDatasetDetrWrapper(object):
         except AttributeError:
             raise ValueError('RealisticDataWrapper::requested loader on unknown data section {}'.format(data_section))
     
-    def new_loaders(self, batch_size=None, shuffle_train=True, multiprocess=False):
+    def new_loaders(self, batch_size=None, shuffle_train=True, multiprocess=False, num_workers=0):
         """Create loaders for current data split. Note that result depends on the random number generator!
-        
+
             if the data split was not specified, only the 'full' loaders are created
         """
         if batch_size is not None:
             self.batch_size = batch_size
         if self.batch_size is None:
             raise RuntimeError('RealisticDatasetDetrWrapper:Error:cannot create loaders: batch_size is not set')
-        
+
+        pin = torch.cuda.is_available()
         if multiprocess:
             full_sampler = torch.utils.data.distributed.DistributedSampler(self.dataset)
-            self.loaders.full = DataLoader(self.dataset, self.batch_size, shuffle=False, num_workers=0, pin_memory=True,
-                                        sampler=full_sampler)
+            self.loaders.full = DataLoader(self.dataset, self.batch_size, shuffle=False, num_workers=num_workers, pin_memory=pin,
+                                        sampler=full_sampler, collate_fn=collate_fn)
         else:
-            self.loaders.full = DataLoader(self.dataset, self.batch_size)
+            self.loaders.full = DataLoader(self.dataset, self.batch_size, num_workers=num_workers,
+                                           pin_memory=pin, collate_fn=collate_fn)
         if self.validation is not None and self.test is not None:
-        # if True:
             # we have a loaded split!
-            
-            print('{}::Warning::Failed to create balanced batches for training. Using default sampling'.format(self.__class__.__name__))
             self.dataset.config['balanced_batch_sampling'] = False
 
             if multiprocess:
                 train_sampler = torch.utils.data.distributed.DistributedSampler(self.training, drop_last=True)
-                self.loaders.train = DataLoader(self.training, self.batch_size, 
+                self.loaders.train = DataLoader(self.training, self.batch_size,
                                                 shuffle=False,
-                                                pin_memory=True,
-                                                num_workers=12,
+                                                pin_memory=pin,
+                                                num_workers=num_workers,
                                                 collate_fn=collate_fn,
                                                 sampler=train_sampler)
             else:
-                print("No Multiprocess")
-                self.loaders.train = DataLoader(self.training, self.batch_size, 
-                                                #collate_fn=collate_fn, 
-                                                num_workers=12, 
-                                                pin_memory=True,
-                                                shuffle=shuffle_train)
+                self.loaders.train = DataLoader(self.training, self.batch_size,
+                                                num_workers=num_workers,
+                                                pin_memory=pin,
+                                                shuffle=shuffle_train,
+                                                collate_fn=collate_fn)
 
-            self.loaders.validation = DataLoader(self.validation, self.batch_size, collate_fn=collate_fn, num_workers=12)
-            self.loaders.test = DataLoader(self.test, self.batch_size, collate_fn=collate_fn, num_workers=12)
+            self.loaders.validation = DataLoader(self.validation, self.batch_size, collate_fn=collate_fn, num_workers=num_workers, pin_memory=pin)
+            self.loaders.test = DataLoader(self.test, self.batch_size, collate_fn=collate_fn, num_workers=num_workers, pin_memory=pin)
         return self.loaders.train, self.loaders.validation, self.loaders.test
 
     def _loaders_dict(self, subsets_dict, batch_size, shuffle=False):
@@ -164,7 +171,11 @@ class RealisticDatasetDetrWrapper(object):
         """
 
         if split_info:
-            self.split_info = split_info
+            self.split_info = dict(split_info)
+        if not self.split_info or all(self.split_info.get(k) is None for k in ('valid_per_type', 'test_per_type', 'type', 'split_on')):
+            # e.g. configs/test.yaml ships an empty data_split section
+            self.split_info = {'type': 'percent', 'split_on': 'folder',
+                               'valid_per_type': 5, 'test_per_type': 10, 'random_seed': 0}
         
         if 'random_seed' not in self.split_info or self.split_info['random_seed'] is None:
             self.split_info['random_seed'] = int(time.time())
@@ -213,30 +224,39 @@ class RealisticDatasetDetrWrapper(object):
     
     def get_data_lists(self, training, validation, testing, split_info=None):
 
-        if 'filename' in split_info and  os.path.exists(split_info['filename']):
+        if split_info is not None and 'filename' in split_info and split_info.get('filename') and os.path.exists(split_info['filename']):
             print('RealisticDatasetDetrWrapper:: Load Dataset split: {} '.format(split_info['filename']))
         else:
             data_lists = {"train": [], "validation": [], "test": []}
-            for name, split in {"train":training, "validation": validation, "test": testing}.items():
-                split_idxs = split.indices
+            for name, split in {"train": training, "validation": validation, "test": testing}.items():
+                split_idxs = getattr(split, 'indices', None)
+                if split_idxs is None:
+                    if split is None:
+                        continue
+                    split_idxs = range(len(split))
                 for idx in split_idxs:
                     _, _, datanames = self.dataset.get_item_infos(idx)
                     data_lists[name].append(datanames)
 
-            save_path = f"./data_configs/data_split.json"
-            json.dump(data_lists, open(save_path, "w"), indent=2)
-            split_info['filename'] = save_path
-
-            print('RealisticDatasetDetrWrapper:: Save Dataset split: {} '.format(split_info['filename']))
+            save_path = os.path.join("data_configs", "data_split.json")
+            try:
+                os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                with open(save_path, "w") as f_json:
+                    json.dump(data_lists, f_json, indent=2)
+                if split_info is not None:
+                    split_info['filename'] = save_path
+                    print('RealisticDatasetDetrWrapper:: Save Dataset split: {} '.format(split_info['filename']))
+            except Exception as e:
+                print('RealisticDatasetDetrWrapper::Warning::could not save data split: {}'.format(e))
 
 
     def get_real_test_ids(self, batch_size, fpose=False):
 
-        if self.test is None:
+        if self.test is None or self.training is None:
             print(f"No Test set, Stop")
             return None
-        training_idxs = self.training.indices
-        test_idxs = self.test.indices
+        training_idxs = getattr(self.training, 'indices', range(len(self.training)))
+        test_idxs = getattr(self.test, 'indices', range(len(self.test)))
         training_poses, training_spec_fns = [], []
         for idx in training_idxs:
             pose_fbx, spec_fns, _ = self.dataset.get_item_infos(idx)
@@ -260,7 +280,7 @@ class RealisticDatasetDetrWrapper(object):
         real_test = Subset(self.dataset, real_test_ids)
         print("{}::Real Test has total {} examples".format(self.__class__.__name__, len(real_test)))
         self.real_test = real_test
-        self.loaders.real_test = DataLoader(self.real_test, self.batch_size)
+        self.loaders.real_test = DataLoader(self.real_test, batch_size or self.batch_size or 1, collate_fn=collate_fn)
         
     
     def save_to_wandb(self, experiment):
@@ -269,9 +289,12 @@ class RealisticDatasetDetrWrapper(object):
         experiment.add_config('data_split', self.split_info)
         # save serialized split s.t. it's loaded to wandb
         split_datanames = {}
-        split_datanames['training'] = [self.dataset.datapoints_names[idx] for idx in self.training.indices]
-        split_datanames['validation'] = [self.dataset.datapoints_names[idx] for idx in self.validation.indices]
-        split_datanames['test'] = [self.dataset.datapoints_names[idx] for idx in self.test.indices]
+        def _names(subset):
+            idxs = getattr(subset, 'indices', range(len(subset)) if subset is not None else [])
+            return [self.dataset.datapoints_names[idx] for idx in idxs]
+        split_datanames['training'] = _names(self.training)
+        split_datanames['validation'] = _names(self.validation)
+        split_datanames['test'] = _names(self.test)
         with open(experiment.local_wandb_path() / 'data_split.json', 'w') as f_json:
             json.dump(split_datanames, f_json, indent=2, sort_keys=True)
 
@@ -292,8 +315,13 @@ class RealisticDatasetDetrWrapper(object):
         model.module.eval()
         self.dataset.set_training(False)
 
+        eval_model = getattr(model, 'module', model)
+        try:
+            device = next(eval_model.parameters()).device
+        except StopIteration:
+            device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
         for section in sections:
-            section_dir = prediction_path 
+            section_dir = prediction_path
             os.makedirs(section_dir, exist_ok=True)
             cnt = 0
             with torch.no_grad():
@@ -301,9 +329,9 @@ class RealisticDatasetDetrWrapper(object):
                 if loader:
                     for batch in loader:
                         cnt += 1
-                        images = batch["image"].to(model.device_ids[0])
+                        images = batch["image"].to(device)
                         b = images.shape[0]
-                        preds = model(images)
+                        preds = eval_model(images)
 
                         panel_shape = np.linalg.norm(preds["outlines"].cpu().detach().numpy().reshape((b, -1)) - batch["ground_truth"]["outlines"].cpu().detach().numpy().reshape(b, -1), axis=1)
 

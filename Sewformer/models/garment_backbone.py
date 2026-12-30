@@ -45,10 +45,11 @@ class GarmentBackbone(nn.Module):
         return out 
 
 def build(args):
-    num_classes = args["dataset"]["max_pattern_len"]
-    devices = torch.device(args["trainer"]["devices"][0] if isinstance(args["trainer"]["devices"], list) else args["trainer"]["devices"])
+    from .garment_detr_2d import _panel_query_count, _pick_build_device
+    num_classes = _panel_query_count(args["dataset"])
     backbone = build_backbone(args)
-    
+
     model = GarmentBackbone(backbone, num_classes)
     criterion = SetCriterionWithOutMatcher(args["dataset"], args["NN"]["loss"])
+    criterion.to(_pick_build_device(args))
     return model, criterion

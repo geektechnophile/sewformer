@@ -7,10 +7,16 @@ import string
 import os
 import numpy as np
 
-import svgwrite
-from svglib import svglib
-from reportlab.graphics import renderPM
-import cairosvg
+try:
+    import svgwrite
+    from svglib import svglib
+    from reportlab.graphics import renderPM
+    import cairosvg
+except Exception:  # optional stack (needs system cairo); serialize() falls back to matplotlib PNG
+    svgwrite = None
+    svglib = None
+    renderPM = None
+    cairosvg = None
 
 
 # my
@@ -49,10 +55,60 @@ class VisPattern(core.ParametrizedPattern):
         svg_file = os.path.join(log_dir, (self.name + tag + '_pattern.svg'))
         png_file = os.path.join(log_dir, (self.name + tag + '_pattern.png'))
 
-        # save visualtisation
-        self._save_as_image(svg_file, png_file)
+        # save visualisation; JSON spec above is the source of truth, the
+        # PNG is best-effort (svg/cairo stack is optional)
+        try:
+            self._save_as_image(svg_file, png_file)
+        except Exception as e:
+            print('VisPattern::Warning::SVG/PNG rendering failed ({}); falling back to matplotlib PNG'.format(e))
+            self._save_as_png_fallback(png_file)
 
         return log_dir
+
+    def _save_as_png_fallback(self, png_filename):
+        """Render panels as flat polygons with matplotlib (no svg/cairo).
+
+        Panels are laid out in a grid so the image stays readable when
+        many panels are present.
+        """
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Polygon as MplPolygon
+
+        panels = []
+        for panel_name in self.panel_order():
+            if panel_name is None:
+                continue
+            panel = self.pattern['panels'][panel_name]
+            vertices = np.asarray(panel['vertices'], dtype=float)
+            if len(vertices) == 0:
+                continue
+            panels.append((panel_name, vertices - vertices.min(axis=0)))
+
+        if not panels:
+            panels = [("empty", np.zeros((1, 2)))]
+
+        cols = 6
+        cell_w = max(v[:, 0].max() for _, v in panels) + 4.0
+        cell_h = max(v[:, 1].max() for _, v in panels) + 6.0
+        rows = (len(panels) + cols - 1) // cols
+
+        fig, ax = plt.subplots(figsize=(max(8, cols * 1.6), max(4, rows * 1.8)))
+        ax.set_aspect('equal')
+        ax.axis('off')
+        for idx, (panel_name, verts) in enumerate(panels):
+            col, row = idx % cols, idx // cols
+            x0 = col * cell_w
+            y0 = (rows - 1 - row) * cell_h
+            ax.add_patch(MplPolygon(verts + np.array([x0, y0]), closed=True, fill=True,
+                                    facecolor=(1.0, 0.85, 0.76), edgecolor='black'))
+            ax.text(x0 + verts[:, 0].max() / 2.0, y0 - 3.0,
+                    panel_name.replace('_', ' '), ha='center', va='top', fontsize=7)
+        ax.set_xlim(-2, cols * cell_w)
+        ax.set_ylim(-4, rows * cell_h)
+        fig.savefig(png_filename, dpi=150, bbox_inches='tight')
+        plt.close(fig)
 
     # -------- Drawing ---------
 
@@ -107,7 +163,7 @@ class VisPattern(core.ParametrizedPattern):
             the lower-right vertex coordinate for the convenice of future offsetting.
         """
         panel = self.pattern['panels'][panel_name]
-        vertices = np.asarray(panel['vertices'], dtype=int)
+        vertices = np.asarray(panel['vertices'], dtype=float)
         vertices = self._verts_to_px_coords(vertices)
         # Shift vertices for visibility
         vertices = vertices + offset
@@ -165,6 +221,8 @@ class VisPattern(core.ParametrizedPattern):
         """
             Saves current pattern in svg and png format for visualization
         """
+        if svgwrite is None or cairosvg is None:
+            raise ImportError('svgwrite/cairosvg not available (optional visualisation stack)')
         if self.scaling_for_drawing is None:  # re-evaluate if not ready
             self.scaling_for_drawing = self._verts_to_px_scaling_factor()
 
@@ -199,8 +257,6 @@ class VisPattern(core.ParametrizedPattern):
         """
         if self.scaling_for_drawing is None:  # re-evaluate if not ready
             self.scaling_for_drawing = self._verts_to_px_scaling_factor()
-        import pdb; pdb.set_trace()
-        
         panel_order = self.panel_order()
         for panels in panel_order:
             # type_panels = [panel for panel in panel_order if panel is not None and type in panel]

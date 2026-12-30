@@ -48,7 +48,8 @@ class SmoothedValue(object):
         """
         if not is_dist_avail_and_initialized():
             return
-        t = torch.tensor([self.count, self.total], dtype=torch.float64, device='cuda')
+        _dev = torch.device('cuda', torch.cuda.current_device()) if torch.cuda.is_available() else torch.device('cpu')
+        t = torch.tensor([self.count, self.total], dtype=torch.float64, device=_dev)
         dist.barrier()
         dist.all_reduce(t)
         t = t.tolist()

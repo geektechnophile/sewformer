@@ -1,6 +1,7 @@
 {
-  "output": "path to put the training logs",
-  "datasets_path": "path to the sewfactory",
-  "sim_root": "path to the sim2real images",
+  "output": "./outputs",
+  "datasets_path": "./data/sewfactory",
+  "sim_root": "./data/sewfactory_sim",
+  "checkpoint": "~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth",
   "wandb_username": ""
-}  
+}

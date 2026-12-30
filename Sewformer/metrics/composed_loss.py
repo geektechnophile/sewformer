@@ -3,7 +3,12 @@ import torch.nn as nn
 
 import numpy as np
 
-from entmax import SparsemaxLoss  # https://github.com/deep-spin/entmax
+try:
+    from entmax import SparsemaxLoss  # https://github.com/deep-spin/entmax
+except ImportError:  # only needed for the optional 'segmentation' loss component
+    class SparsemaxLoss:  # type: ignore
+        def __call__(self, *args, **kwargs):
+            raise ImportError("entmax is required for the segmentation loss; pip install entmax")
 
 # My modules
 from metrics.losses import *
@@ -171,7 +176,10 @@ class ComposedPatternLoss():
         self.max_panel_len = data_config['max_panel_len']
         self.max_pattern_size = data_config['max_pattern_len']
 
-        data_stats = data_config['standardize']
+        data_stats = data_config.get('standardize') or {
+            'gt_shift': {'outlines': [0., 0., 0., 0.], 'rotations': [0., 0., 0., 0.], 'translations': [0., 0., 0.]},
+            'gt_scale': {'outlines': [1., 1., 1., 1.], 'rotations': [1., 1., 1., 1.], 'translations': [1., 1., 1.]},
+        }
         self.gt_outline_stats = {
             'shift': data_stats['gt_shift']['outlines'], 
             'scale': data_stats['gt_scale']['outlines']
@@ -231,8 +239,10 @@ class ComposedPatternLoss():
         full_loss = 0.
 
         # match devices with prediction
-        for key in ground_truth:
-            ground_truth[key] = ground_truth[key].to(self.device)  
+        for key in list(ground_truth.keys()):
+            value = ground_truth[key]
+            if torch.is_tensor(value):
+                ground_truth[key] = value.to(self.device)
 
         # ------ GT pre-processing --------
         if self.config['panel_order_inariant_loss']:  # match panel order

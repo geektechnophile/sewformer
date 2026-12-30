@@ -7,7 +7,10 @@ import os
 
 
 import torch
-import wandb as wb
+try:
+    from tracking import wb
+except ImportError:
+    from .tracking import wb  # type: ignore
 import torchvision.transforms as T
 
 # My modules
@@ -41,9 +44,9 @@ class Trainer():
             Using this function ensures that random seed will be recorded in config
         """
         # see https://pytorch.org/docs/stable/notes/randomness.html
-        if random_seed:
+        if random_seed is not None:
             self.setup['random_seed'] = random_seed
-        elif not self.setup['random_seed']:
+        elif not self.setup.get('random_seed'):
             self.setup['random_seed'] = int(time.time())
 
         torch.manual_seed(self.setup['random_seed'])
@@ -61,7 +64,8 @@ class Trainer():
         else:
             self.datawraper = data.RealisticDatasetDetrWrapper(dataset)
         self.datawraper.load_split(split_info)
-        self.datawraper.new_loaders(self.setup['batch_size'], shuffle_train=True)
+        self.datawraper.new_loaders(self.setup['batch_size'], shuffle_train=True,
+                                    num_workers=self.setup.get('num_workers', 0))
 
         if self.standardize_data:
             self.datawraper.standardize_data()
@@ -96,24 +100,24 @@ class Trainer():
     def _fit_loop(self, model, train_loader, valid_loader, start_epoch=0):
         """Fit loop with the setup already performed. Assumes wandb experiment was initialized"""
 
-        log_step = wb.run.step - 1
+        log_step = (wb.run.step - 1) if wb.run is not None else 0
         best_valid_loss = self.experiment.last_best_validation_loss()
         best_valid_loss = torch.tensor(best_valid_loss) if best_valid_loss is not None else None
         
-        for epoch in range(start_epoch, wb.config.trainer['epochs']):
+        for epoch in range(start_epoch, self.setup['epochs']):
             model.train()
             for i, batch in enumerate(train_loader):
                 features, gt = batch['features'].to(self.device[0]), batch['ground_truth']   # .to(self.device)
                 
                 # with torch.autograd.detect_anomaly():
-                loss, loss_dict, loss_structure_update = model.module.loss(model(features, log_step=log_step, epoch=epoch), gt, epoch=epoch)
+                loss, loss_dict, loss_structure_update = getattr(model, 'module', model).loss(model(features, log_step=log_step, epoch=epoch), gt, epoch=epoch)
                 loss.backward()
                 self.optimizer.step()
                 self.optimizer.zero_grad()
                 if self.scheduler is not None:
                     self.scheduler.step()
-                if hasattr(model.module, 'step'):  # custom model hyperparams scheduling
-                    model.module.step(i, len(train_loader))
+                if hasattr(getattr(model, 'module', model), 'step'):  # custom model hyperparams scheduling
+                    getattr(model, 'module', model).step(i, len(train_loader))
                 
                 # logging
                 log_step += 1
@@ -121,13 +125,13 @@ class Trainer():
                 wb.log(loss_dict, step=log_step)
 
             # Check the cluster assignment history
-            if hasattr(model.module.loss, 'cluster_resolution_mapping') and model.module.loss.debug_prints:
-                print(model.module.loss.cluster_resolution_mapping)
+            if hasattr(getattr(model, 'module', model).loss, 'cluster_resolution_mapping') and getattr(model, 'module', model).loss.debug_prints:
+                print(getattr(model, 'module', model).loss.cluster_resolution_mapping)
 
             # scheduler step: after optimizer step, see https://pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate
             model.eval()
             with torch.no_grad():
-                losses = [model.module.loss(model(batch['features'].to(self.device[0])), batch['ground_truth'], epoch=epoch)[0] for batch in valid_loader]
+                losses = [getattr(model, 'module', model).loss(model(batch['features'].to(self.device[0])), batch['ground_truth'], epoch=epoch)[0] for batch in valid_loader]
                 valid_loss = sum(losses) / len(losses)  # Each loss element is already a mean for its batch
 
             # Checkpoints: & compare with previous best
@@ -153,22 +157,22 @@ class Trainer():
     def _start_experiment(self, model, config=None):
         self.experiment.init_run({'trainer': self.setup})
 
-        if wb.run.resumed:
+        if wb.run is not None and getattr(wb.run, 'resumed', False):
             start_epoch = self._restore_run(model)
             self.experiment.checkpoint_counter = start_epoch
             print('{}::Resumed run {} from epoch {}'.format(self.__class__.__name__, self.experiment.cloud_path(), start_epoch))
 
-            if self.device != wb.config.trainer['devices'][0]:
-                # device doesn't matter much, so we just inform but do not crash
-                print('{}::Warning::Resuming run on different device. Was {}, now using {}'.format(
-                    self.__class__.__name__, wb.config.trainer['devices'][0], self.device))
-        elif config is not None and config["NN"]["pre-trained"] is not None:
-            checkpoint = torch.load(config["NN"]["pre-trained"], map_location="cpu")
-            # checkpoint loaded correctly
-            model.load_state_dict(checkpoint['model_state_dict'])
-            self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-            if self.scheduler is not None:
-                self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])  # https://discuss.pytorch.org/t/how-to-save-and-load-lr-scheduler-stats-in-pytorch/20208
+            pass  # device mismatch on resume is informational only
+        elif config is not None and config.get("NN", {}).get("pre-trained") is not None:
+            from experiment import load_checkpoint_file, strip_module_prefix
+            checkpoint = load_checkpoint_file(config["NN"]["pre-trained"], "cpu")
+            is_train_ckpt = isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint
+            model.load_state_dict(strip_module_prefix(checkpoint['model_state_dict'] if is_train_ckpt else checkpoint))
+            if is_train_ckpt and 'optimizer_state_dict' in checkpoint:
+                self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+            if is_train_ckpt and self.scheduler is not None and 'scheduler_state_dict' in checkpoint:
+                self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            checkpoint = checkpoint if is_train_ckpt else {'epoch': -1}
 
             # new epoch id
             start_epoch = checkpoint['epoch'] + 1
@@ -178,8 +182,9 @@ class Trainer():
             start_epoch = 0
             # record configurations of data and model
             self.datawraper.save_to_wandb(self.experiment)
-            if hasattr(model.module, 'config'):
-                self.experiment.add_config('NN', model.module.config)  # save NN configuration
+            _model_obj = getattr(model, 'module', model)
+            if hasattr(_model_obj, 'config'):
+                self.experiment.add_config('NN', _model_obj.config)  # save NN configuration
             elif config is not None:
                 self.experiment.add_config('NN', config["NN"])
 
@@ -250,12 +255,12 @@ class Trainer():
 
         # Target metric is not improving for some time
         self.es_tracking.append(last_tracking_loss.item())
-        if len(self.es_tracking) > (wb.config.trainer['early_stopping']['patience'] + 1):  # number of last calls to consider plus current -> at least two
+        es_cfg = self.setup.get('early_stopping', {})
+        if len(self.es_tracking) > (es_cfg.get('patience', 50) + 1):
             self.es_tracking.pop(0)
-            # if all values fit into a window, they don't change much
-            if abs(max(self.es_tracking) - min(self.es_tracking)) < wb.config.trainer['early_stopping']['window']:
+            if abs(max(self.es_tracking) - min(self.es_tracking)) < es_cfg.get('window', 0.0001):
                 self.experiment.add_statistic(
-                    'stopped early', 'Metric have not changed for {} epochs'.format(wb.config.trainer['early_stopping']['patience']), 
+                    'stopped early', 'Metric have not changed for {} epochs'.format(es_cfg.get('patience', 50)), 
                     log='Trainer::EarlyStopping')
                 return True
         # do not check untill wb.config.trainer['early_stopping'].patience # of calls are gathered
@@ -371,7 +376,9 @@ class TrainerDetr(Trainer):
         
         # self.datawraper = data.RealisticDatasetDetrWrapper(dataset)
         self.datawraper.load_split(split_info)
-        self.datawraper.new_loaders(self.setup['batch_size'], shuffle_train=True, multiprocess=self.setup["multiprocess"])
+        self.datawraper.new_loaders(self.setup['batch_size'], shuffle_train=True,
+                                    multiprocess=self.setup.get("multiprocess", False),
+                                    num_workers=self.setup.get('num_workers', 0))
 
         if self.standardize_data:
             self.datawraper.standardize_data()
@@ -383,12 +390,14 @@ class TrainerDetr(Trainer):
 
         if not self.datawraper:
             raise RuntimeError('{}::Error::fit before dataset was provided. run use_dataset() first'.format(self.__class__.__name__))
-        if self.setup["multiprocess"]:
+        if self.setup.get("multiprocess"):
             self.device = rank
+        elif torch.cuda.is_available() and self.setup.get('devices'):
+            configured = self.setup.get('devices')
+            first = configured[0] if isinstance(configured, (list, tuple)) else configured
+            self.device = "cuda:{}".format(first) if isinstance(first, int) else str(first)
         else:
-            self.device = ["cuda:{}".format(did) for did in model.device_ids] if hasattr(model, 'device_ids') \
-                                           and len(model.device_ids) > 0 else self.setup['devices']
-            self.device = 'cpu' if len(self.device) == 0 else self.device[0]
+            self.device = 'cpu'
         
         self._add_optimizer(model_without_ddp)
         self._add_scheduler(len(self.datawraper.loaders.train))
@@ -411,15 +420,15 @@ class TrainerDetr(Trainer):
 
         global best_valid_loss
 
-        # self.setup["dry_run"] = True
-        log_step = wb.run.step - 1
-        return_stitches = self.setup["return_stitches"]
+        # self.setup["dry_run"] = True  (debug)
+        log_step = (wb.run.step - 1) if wb.run is not None else 0
+        return_stitches = self.setup.get("return_stitches", True)
 
-        if (self.setup["multiprocess"] and self.device == 0) or not self.setup["multiprocess"]:
+        if (self.setup.get("multiprocess", False) and self.device == 0) or not self.setup.get("multiprocess", False):
             best_valid_loss = self.experiment.last_best_validation_loss()
             best_valid_loss = torch.tensor(best_valid_loss) if best_valid_loss is not None else None
         iter_items = 0
-        for epoch in range(start_epoch, wb.config.trainer["epochs"]):
+        for epoch in range(start_epoch, self.setup["epochs"]):
             model.train()
             criterion.train()
             self.datawraper.dataset.set_training(True)
@@ -449,8 +458,8 @@ class TrainerDetr(Trainer):
                 if iter_items % 10 == 0:
                     print(f"epoch: {epoch:02d}, batch: {i:04d}, loss: {loss:.6f}, lr: {self.optimizer.param_groups[0]['lr']:.6f}")
                 
-                if (self.setup["multiprocess"] and self.device == 0) or not self.setup["multiprocess"]:
-                    if self.setup["dry_run"]:
+                if (self.setup.get("multiprocess", False) and self.device == 0) or not self.setup.get("multiprocess", False):
+                    if self.setup.get("dry_run", False):
                         break
             
             model.eval()
@@ -473,15 +482,15 @@ class TrainerDetr(Trainer):
                         if val is not None:
                             valid_loss_dict['valid_' + key].append(val)
                     
-                    if (self.setup["multiprocess"] and self.device == 0) or not self.setup["multiprocess"]:
-                        if self.setup["dry_run"]:
+                    if (self.setup.get("multiprocess", False) and self.device == 0) or not self.setup.get("multiprocess", False):
+                        if self.setup.get("dry_run", False):
                             break
-                valid_loss = sum(valid_losses) / len(valid_losses)  # Each loss element is already a mean for its batch
+                valid_loss = (sum(valid_losses) / len(valid_losses)) if valid_losses else torch.tensor(float('inf'))
                 valid_loss_dict = {key: sum(val)/len(val) if len(val) > 0 else None for key, val in valid_loss_dict.items()}
 
             # Checkpoints: & compare with previous best
-            if (self.setup["multiprocess"] and self.device == 0) or not self.setup["multiprocess"]:
-                if best_valid_loss is None or valid_loss < best_valid_loss:  # taking advantage of lazy evaluation
+            if (self.setup.get("multiprocess") and self.device == 0) or not self.setup.get("multiprocess"):
+                if best_valid_loss is None or valid_loss < best_valid_loss:
                     best_valid_loss = valid_loss
                     self._save_checkpoint(model, epoch, best=True)  # saving only the good models
 
