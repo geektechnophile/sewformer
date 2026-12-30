@@ -93,6 +93,7 @@ New:
 | `POST /api/pattern/export` `{..., format}` | File download: **SVG** (hand-written, true-scale cm→mm), **DXF** (R12, one layer/panel), **PDF/PNG** (matplotlib), **JSON** (spec) |
 | `POST /api/mesh/json` `{specification, scale?}` | Viewer mesh: positions/normals/UVs/indices/panel ranges/stats |
 | `POST /api/mesh/export` `{..., format, texture?}` | **OBJ** (plain or ZIP with `.mtl`+`texture.png`), **PLY** (optional vertex colors sampled from texture), **GLB** (binary glTF, texture embedded) |
+| `POST /api/mesh/preview` `{specification, scale?, texture?}` | Server-rendered 3D preview PNG (matplotlib, Y-up remapped, lambert shading; texture-tinted via UVs) — UI fallback when browser WebGL is unavailable |
 | `POST /api/texture` `{kind, color, color2, scale, image_b64?}` | Procedural/uploaded fabric PNG (preview; same generator feeds exports) |
 | `POST /api/body/mesh` `{betas, pose_mode, job_id, shoulder_abduction_deg, height_scale}` | Real SMPL body mesh JSON — or **503** until `SEWFORMER_SMPL_PATH` is set |
 
@@ -123,9 +124,24 @@ classic status bar. Clean single-screen layout:
   mesh OBJ/PLY/GLB/ZIP(+texture).
 - **Status bar:** state, job id, panel/stitch counts, cursor coordinates.
 
-Three.js loads from CDN (jsDelivr, pinned 0.160.0) via an isolated ES
-module: if the browser has no internet, only the 3D pane shows an
-“engine offline” notice — 2D, console and exports still work.
+Three.js r160 is **vendored locally** (`static/vendor/`, MIT — see
+`THREE-LICENSE.txt`) and loaded via an importmap to `/ui/vendor/...`, so the
+3D viewport works with no internet/CDN access (LAN, Docker Desktop, offline).
+If the browser still cannot create a WebGL context, the 3D pane falls back
+to a **server-rendered preview** (`POST /api/mesh/preview`, matplotlib 3D
+render of the placed panels, texture-tinted via panel UVs when a texture is
+applied) — every tab then still shows the real reconstruction instead of the
+2D pattern. The POSE CTRL tab also lists the model's predicted SMPL pose
+(22 joints × 6D from the last predict job) as a readout.
+
+Mapping to the project-page figure (Input → Sewing Pattern → Reconstruction
+→ Editing): 2D PATTERN = predicted sewing pattern; 3D MESH = reconstruction
+as **flat panels placed in 3D** by the predicted rotation/translation (the
+paper's column renders a *cloth-simulated* drape — this repo has no simulator,
+so panels are not draped on the body); TEXTURE LAB / BODY SHAPE / POSE CTRL =
+the paper's "Editing" column (fabric texture, SMPL shape β, pose). Body mesh
+overlay requires SMPL weights (§4); without them those tabs show an explicit
+"SMPL not configured" notice over the garment preview — never the 2D pattern.
 
 ## 4. Enabling real body/pose (e/f)
 

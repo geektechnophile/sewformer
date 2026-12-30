@@ -1,24 +1,32 @@
 /* SEWFORMER//CAD-90 — Three.js 3D viewport.
-   Loaded as an ES module; Three.js is imported dynamically from CDN so a
-   network/CDN failure degrades only this pane (2D pattern, console and
-   exports keep working). Exposes window.Sew3D for app.js. */
+   Three.js r160 is vendored locally (/ui/vendor/, MIT) via the importmap in
+   index.html, so no CDN/network is needed. If WebGL itself is unavailable
+   (old GPU, blocked context), this pane fails over to the server-rendered
+   preview image managed by app.js ('sew3d-failed' event). */
 (async () => {
   const container = document.getElementById('glContainer');
   if (!container) return;
   const fail = (msg) => {
-    container.innerHTML = '<div class="gl-error">3D ENGINE OFFLINE<small>' +
-      msg + '<br>2D pattern · console · exports remain available. Check internet access (Three.js loads from CDN).</small></div>';
+    container.innerHTML = '<div class="gl-error">WEBGL UNAVAILABLE<small>' +
+      msg + '<br>Showing the server-rendered 3D preview instead. 2D pattern · console · exports unaffected.</small></div>';
+    document.dispatchEvent(new Event('sew3d-failed'));
   };
   let THREE, OrbitControls;
   try {
     THREE = await import('three');
     ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js'));
   } catch (e) {
-    fail('Three.js failed to load from CDN: ' + e.message);
+    fail('Local Three.js failed to load: ' + e.message);
     return;
   }
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  } catch (e) {
+    fail('WebGL context creation failed: ' + e.message);
+    return;
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   container.appendChild(renderer.domElement);
 

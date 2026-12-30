@@ -536,8 +536,10 @@ def sample_texture_colors(mesh, texture_png):
     px = img.load()
     colors = []
     for u, v in mesh["uvs"]:
-        x = min(w - 1, max(0, int(u * w)))
-        y = min(h - 1, max(0, int((1.0 - v) * h)))  # image y grows downward
+        # UVs are panel pattern coords (cm, can exceed 1 or go negative):
+        # wrap so the texture repeats, matching the WebGL viewer's RepeatWrapping.
+        x = int((float(u) % 1.0) * w) % w
+        y = int(((1.0 - float(v)) % 1.0) * h) % h  # image y grows downward
         colors.append(px[x, y])
     return colors
 
@@ -646,6 +648,78 @@ def render_matplotlib(specification, layout, fmt="png"):
     ax.axis("off")
     buf = io.BytesIO()
     fig.savefig(buf, format=fmt, bbox_inches="tight", pad_inches=0.05)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+PANEL_PALETTE = ["#ffd9c2", "#bfe3ff", "#d7ffd9", "#ffe9a8", "#e2c9ff", "#ffc2d4",
+                 "#c2fff2", "#d9e2c2", "#ffc9a8", "#b8c9ff", "#e8ffb8", "#ffb8e8",
+                 "#a8ffd0", "#c9d9ff"]
+
+
+def render_mesh_preview(specification, texture_png=None, scale=None,
+                        width=900, height=700):
+    """Server-rendered 3D preview PNG of the placed flat panels.
+
+    This is the fallback "RECONSTRUCTION" view used when the browser cannot
+    run WebGL/Three.js (offline LAN access, blocked CDN, old GPU). Faces are
+    shaded by a simple lambert term; if a texture PNG is supplied, face
+    colours are sampled from it via the panel UVs (same sampling the PLY
+    export uses). It is still flat placed panels — not a draped simulation.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    mesh = build_mesh(specification, scale=scale)
+    pos = np.array(mesh["positions"], dtype=np.float64).reshape(-1, 3)
+    idx = np.array(mesh["indices"], dtype=np.int64).reshape(-1, 3)
+    # Repo 3D space is Maya-style Y-up; matplotlib 3D treats +Z as up.
+    # Remap (x, y, z) -> (x, z, y) so garments stand upright in the render.
+    # (Reflection flips winding/normals; shading below uses |n.l|, and
+    # Poly3DCollection does not cull backfaces, so this is safe.)
+    pos = pos[:, [0, 2, 1]] if len(pos) else pos
+    fig = plt.figure(figsize=(width / 100.0, height / 100.0), dpi=100)
+    fig.patch.set_facecolor("#050705")
+    ax = fig.add_subplot(111, projection="3d")
+    ax.set_facecolor("#050705")
+    if len(pos) and len(idx):
+        tris = pos[idx]  # (F,3,3)
+        # per-vertex base colours: texture sampling or panel palette
+        if texture_png:
+            vcol = np.array(sample_texture_colors(mesh, texture_png),
+                            dtype=np.float64) / 255.0
+        else:
+            vcol = np.zeros((len(pos), 3))
+            for pi, (_name, r) in enumerate(mesh["panel_ranges"].items()):
+                c = tuple(v / 255.0 for v in _hex_to_rgb(PANEL_PALETTE[pi % len(PANEL_PALETTE)]))
+                s0 = r["vertex_start"]
+                vcol[s0:s0 + r["vertex_count"]] = c
+        fcol = vcol[idx].mean(axis=1)
+        # lambert shading from face normals
+        fn = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        ln = np.linalg.norm(fn, axis=1, keepdims=True)
+        fn = np.divide(fn, ln, out=np.zeros_like(fn), where=ln > 0)
+        light = np.array([0.45, 0.75, 0.65])
+        light = light / np.linalg.norm(light)
+        shade = 0.45 + 0.55 * np.abs(fn @ light)
+        fcol = np.clip(fcol * shade[:, None], 0, 1)
+        coll = Poly3DCollection(tris, facecolors=fcol, edgecolors="none", shade=False)
+        ax.add_collection3d(coll)
+        lo = pos.min(axis=0)
+        hi = pos.max(axis=0)
+        span = np.maximum(hi - lo, 1.0)
+        pad = 0.08 * span
+        ax.set_xlim(lo[0] - pad[0], hi[0] + pad[0])
+        ax.set_ylim(lo[1] - pad[1], hi[1] + pad[1])
+        ax.set_zlim(lo[2] - pad[2], hi[2] + pad[2])
+        ax.set_box_aspect(span)
+    ax.view_init(elev=16, azim=-52)
+    ax.axis("off")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor="#050705",
+                bbox_inches="tight", pad_inches=0.02)
     plt.close(fig)
     return buf.getvalue()
 

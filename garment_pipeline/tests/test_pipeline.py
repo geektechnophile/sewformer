@@ -265,3 +265,17 @@ def test_docker_deployment_wiring():
     assert "sewformer:gpu" in gpu
     ignore = (root / ".dockerignore").read_text()
     assert "garment_pipeline/outputs" in ignore
+
+
+def test_ui_vendors_threejs_locally():
+    """The 3D viewport must not depend on a CDN (offline/LAN deployments):
+    Three.js r160 is vendored and the importmap points at /ui/vendor/."""
+    root = Path(__file__).resolve().parents[2]
+    vendor = root / "Sewformer" / "static" / "vendor"
+    assert (vendor / "three.module.min.js").is_file()
+    assert (vendor / "three.module.min.js").stat().st_size > 100_000
+    assert (vendor / "OrbitControls.js").is_file()
+    html = (root / "Sewformer" / "static" / "index.html").read_text()
+    assert "/ui/vendor/three.module.min.js" in html
+    assert "cdn.jsdelivr.net" not in html
+    assert "unpkg.com" not in html

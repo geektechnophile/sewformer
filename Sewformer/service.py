@@ -441,6 +441,19 @@ def mesh_json(req: MeshRequest):
     return mesh_tools.build_mesh(req.specification, scale=req.scale)
 
 
+@app.post("/api/mesh/preview")
+def mesh_preview(req: MeshExportRequest):
+    """Server-rendered 3D preview PNG (fallback when browser WebGL/Three.js
+    is unavailable). Optional texture spec tints faces via panel UVs."""
+    try:
+        tex_png = _texture_png(req.texture) if req.texture else None
+        png = mesh_tools.render_mesh_preview(req.specification, texture_png=tex_png,
+                                             scale=req.scale)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"mesh preview failed: {e}")
+    return Response(content=png, media_type="image/png")
+
+
 @app.post("/api/mesh/export")
 def mesh_export(req: MeshExportRequest):
     fmt = (req.format or "obj").lower()

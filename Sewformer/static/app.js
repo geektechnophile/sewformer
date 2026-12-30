@@ -12,6 +12,7 @@
     offsets: {}, hidden: new Set(), gap: 5,
     selected: null, dragDelta: null,
     textureSpec: null, texCustomB64: null,
+    sew3dReady: false, previewUrl: null,
     cam: { s: 2, ox: 40, oy: 40 }, cw: 800, ch: 600,
   };
 
@@ -204,6 +205,15 @@
     $('#exportHint').textContent = 'ready — exports enabled';
     $('#pipeStats').textContent =
       `panels:      ${r.num_panels}\nstitches:    ${r.num_stitches}\nsmpl pose:   ${r.smpl_pose_6d ? r.smpl_pose_6d.length + ' joints × 6D' : '—'}\njob:         ${S.jobId}`;
+    const pj = $('#poseJoints');
+    if (r.smpl_pose_6d && r.smpl_pose_6d.length) {
+      const rows = r.smpl_pose_6d.slice(0, 6).map((j, i) =>
+        `J${i}: [${j.map((v) => (+v).toFixed(2)).join(', ')}]`);
+      pj.textContent = `predicted pose: ${r.smpl_pose_6d.length} joints × 6D (first 6)\n` + rows.join('\n');
+    } else {
+      pj.textContent = '(model returned no SMPL pose for this image)';
+    }
+    const sn = $('#stageNotice'); if (sn) sn.hidden = true;
     refreshLayout();
     refreshMesh();
   }
@@ -463,11 +473,40 @@
         `verts: ${st.vertices} · faces: ${st.faces} · panels: ${st.panels}\nbounds: [${st.bounds_min}] → [${st.bounds_max}]\nsize:   [${st.size}] cm`;
       $('#tag3d').textContent = `3D — ${st.vertices} VERTS · ${st.faces} TRIS · ${st.panels} PANELS`;
       $('#tag3d').classList.add('ok');
+      refreshPreview();
     } catch (e) { log('mesh build failed: ' + e.message, 'err'); }
   }
+  /* Server-rendered 3D preview: always kept current; displayed whenever the
+     browser-side WebGL viewport is unavailable (see sew3d-failed). */
+  async function refreshPreview() {
+    if (!S.spec) return;
+    try {
+      const r = await fetch('/api/mesh/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ specification: S.spec, scale: garmentScale(), texture: S.textureSpec }),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const img = $('#meshPreviewImg');
+      if (S.previewUrl) URL.revokeObjectURL(S.previewUrl);
+      S.previewUrl = URL.createObjectURL(blob);
+      img.src = S.previewUrl;
+      if (!S.sew3dReady) {
+        img.hidden = false;
+        $('#tag3d').textContent = '3D — SERVER PREVIEW (browser WebGL unavailable)';
+      }
+    } catch (e) { log('3D preview render failed: ' + e.message, 'err'); }
+  }
   document.addEventListener('sew3d-ready', () => {
-    log('3D engine ready (Three.js).', 'ok');
+    S.sew3dReady = true;
+    $('#meshPreviewImg').hidden = true;
+    log('3D engine ready (Three.js, vendored locally).', 'ok');
     if (S.mesh) { window.Sew3D.setMesh(S.mesh); window.Sew3D.setHighlight(S.selected); }
+  });
+  document.addEventListener('sew3d-failed', () => {
+    S.sew3dReady = false;
+    log('WebGL viewport unavailable — showing server-rendered 3D preview.', 'warn');
+    if (S.spec) refreshPreview();
   });
   function syncHighlightOptions() {
     const sel = $('#selHighlight');
@@ -543,12 +582,13 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
-      if (window.Sew3D) {
+      if (window.Sew3D && S.sew3dReady) {
         Sew3D.setTexture(url);
         if (!silent) log(`texture applied to 3D mesh: ${spec.kind} ×${spec.scale}`, 'ok');
       } else if (!silent) {
-        log('3D engine not ready yet — texture will apply when it loads', 'warn');
+        log('WebGL viewport unavailable — texture applied to server preview', 'warn');
       }
+      refreshPreview();
       return true;
     } catch (e) {
       if (!silent) log('texture apply failed: ' + e.message, 'err');
@@ -606,10 +646,18 @@
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
-        log('BODY UNAVAILABLE: ' + (j.detail || ('HTTP ' + r.status)), 'warn');
+        const detail = j.detail || ('HTTP ' + r.status);
+        log('BODY UNAVAILABLE: ' + detail, 'warn');
         setState('SMPL REQUIRED', false, true);
+        const sn = $('#stageNotice');
+        if (sn) {
+          sn.textContent = 'BODY: SMPL WEIGHTS NOT CONFIGURED — set SEWFORMER_SMPL_PATH (see docs/CAPABILITIES.md). Garment preview remains visible.';
+          sn.hidden = false;
+        }
+        if (!S.sew3dReady && S.spec) refreshPreview();
         return;
       }
+      const snOk = $('#stageNotice'); if (snOk) snOk.hidden = true;
       if (window.Sew3D) {
         Sew3D.setBody(j);
         Sew3D.setBodyVisible(true);

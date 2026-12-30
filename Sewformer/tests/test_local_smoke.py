@@ -193,6 +193,13 @@ def test_mesh_tools_layout_mesh_and_exports():
     assert mesh_tools.mesh_to_glb(mesh)[:4] == b"glTF"
     assert mesh_tools.render_matplotlib(spec, lay, "pdf")[:4] == b"%PDF"
 
+    # server-rendered 3D preview (WebGL fallback): plain + texture-tinted
+    png = mesh_tools.render_mesh_preview(spec)
+    assert png[:4] == b"\x89PNG" and len(png) > 1000
+    tex = mesh_tools.make_texture("checker", "#112233", "#aabbcc", 3)
+    png_tex = mesh_tools.render_mesh_preview(spec, texture_png=tex)
+    assert png_tex[:4] == b"\x89PNG" and len(png_tex) > 1000
+
 
 def test_mesh_tools_textures():
     import mesh_tools

@@ -10,10 +10,12 @@
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 {"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three":"/ui/vendor/three.module.min.js",
+  "three/addons/controls/OrbitControls.js":"/ui/vendor/OrbitControls.js"
 }}
 </script>
+<!-- Three.js r160 is vendored under /ui/vendor/ (MIT, see THREE-LICENSE.txt)
+     so the 3D viewport works offline / on LAN without CDN access. -->
 </head>
 <body data-tab="pipeline">
 <div class="cabinet">
@@ -49,6 +51,8 @@
       </div>
       <div id="view3dWrap" class="viewport">
         <div id="glContainer"></div>
+        <img id="meshPreviewImg" alt="server-rendered 3D preview" hidden>
+        <div class="vp-tag warn" id="stageNotice" hidden></div>
         <div class="vp-overlay">
           <label><input type="checkbox" id="chkWire"> WIREFRAME</label>
           <label><input type="checkbox" id="chkSpin"> TURNTABLE</label>
@@ -136,6 +140,7 @@
         </div>
         <div class="row"><label>SHLDR ABD°</label><input type="range" id="shoulderRange" min="-90" max="90" step="1" value="0"><span id="shoulderVal">0</span></div>
         <button id="btnPoseMesh" class="wide-btn">BUILD POSED BODY (SMPL)</button>
+        <div id="poseJoints" class="mono-sm">(run prediction — the model's predicted SMPL pose, 22 joints × 6D, appears here)</div>
         <div class="note">Predicted pose = the model's SMPL joint rotations (needs a predict job first). Shoulder abduction approximates an A-pose direction. Garment panels are NOT re-draped (no cloth sim in repo).</div>
       </div>
 
