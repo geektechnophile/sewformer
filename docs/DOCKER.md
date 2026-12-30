@@ -109,6 +109,45 @@ Outputs land in the container's `/app/Sewformer/outputs`. To keep them on
 the host, mount a volume, e.g. add `-v ./outputs:/app/Sewformer/outputs`
 (a commented example is included in `docker-compose.yml`).
 
+## Garment pipeline CLI (Compose `pipeline` service)
+
+The same image also contains [`garment_pipeline/`](../garment_pipeline/README.md)
+(canonical schema, parametric generator, synthetic dataset bridge,
+Sewformer image adapter, NeuralTailor-style point-cloud model, exporters,
+eval metrics). It runs as the **`pipeline`** Compose service — a batch CLI
+behind the `pipeline` profile, sharing the service image, checkpoint mount,
+and (with the GPU override) GPU reservation:
+
+```bash
+# CPU (mtimes/paths are container paths under /app; ./outputs is bind-mounted)
+docker compose run --rm pipeline generate-pattern --category dress --random --seed 3 --out /app/outputs/dress.json
+docker compose run --rm pipeline validate /app/outputs/dress.json
+docker compose run --rm pipeline export /app/outputs/dress.json --format dxf --out /app/outputs/dress.dxf
+docker compose run --rm pipeline generate-dataset --out /app/outputs/synth --n 200 --points 4096
+docker compose run --rm pipeline predict-image /app/outputs/photo.jpg --out /app/outputs/photo.pattern.json
+
+# GPU (RTX 4070 / 8 GB): add the GPU override file
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm pipeline \
+  train-neuraltailor --steps 2000 --batch 8 --points 2048 --device cuda:0 --out /app/outputs/nt/ckpt.pth
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm pipeline \
+  predict-points /app/outputs/cloud.npz --checkpoint /app/outputs/nt/ckpt.pth --device cuda:0 --out /app/outputs/pred.json
+```
+
+Notes:
+
+- Host `./outputs` ⇄ container `/app/outputs` (read/write): put input
+  photos/point clouds there and collect results/checkpoints back on the host.
+  `./outputs` is excluded from the image build context (`.dockerignore`).
+- The checkpoint is mounted read-only at `/ckpts/checkpoint.pth` and
+  selected via `SEWFORMER_CHECKPOINT` (Module 3 `predict-image` uses it;
+  override the host path with `SEWFORMER_CKPT_HOST` as for the service).
+- `SEWFORMER_DEVICE` defaults to `cpu` for the pipeline service; the GPU
+  override sets `cuda:0`. Module 3 inference uses ~1–2 GB VRAM; Module 4
+  training flags (`--batch`, `--points`, `--hidden`) are the VRAM knobs.
+- Without Compose, run the CLI directly:
+  `docker run --rm -v ./outputs:/app/outputs sewformer:local python -m garment_pipeline validate /app/outputs/dress.json`
+  (`PYTHONPATH=/app` is baked into the image).
+
 ## Configuration
 
 | Variable | Meaning |

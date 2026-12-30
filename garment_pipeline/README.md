@@ -80,6 +80,17 @@ python -m garment_pipeline predict-points garment.npz --checkpoint outputs/neura
 python -m garment_pipeline evaluate pred.json dress.json
 ```
 
+Docker (same image as the HTTP service; see `docs/DOCKER.md`):
+
+```bash
+docker compose run --rm pipeline generate-pattern --category dress --random --out /app/outputs/dress.json
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm pipeline \
+  train-neuraltailor --steps 2000 --batch 8 --points 2048 --device cuda:0 --out /app/outputs/nt/ckpt.pth
+```
+
+Host `./outputs` is bind-mounted at `/app/outputs`; the Sewformer checkpoint
+is mounted read-only via `SEWFORMER_CKPT_HOST` / `SEWFORMER_CHECKPOINT`.
+
 Python API:
 
 ```python

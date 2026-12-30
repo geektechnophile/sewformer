@@ -22,7 +22,11 @@ ARG TORCHVISION_VERSION=0.20.1
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # garment_pipeline is imported from the repo root (/app), while the
+    # service runs from /app/Sewformer — PYTHONPATH makes
+    # `python -m garment_pipeline ...` work from any working directory.
+    PYTHONPATH=/app
 
 # libgomp1: required by the torch wheel on slim base images.
 # curl: convenience for in-container debugging and the HEALTHCHECK below.
@@ -50,6 +54,17 @@ RUN python -m pip install --upgrade pip \
 # SewFactory/data_generator is not needed to serve inference.
 COPY --chown=appuser:appuser Sewformer ./Sewformer
 COPY --chown=appuser:appuser SewFactory/packages ./SewFactory/packages
+
+# Unified garment pipeline (garment_pipeline/): canonical schema, parametric
+# generator, synthetic dataset bridge, Sewformer adapter, NeuralTailor-style
+# model, exporters, eval. It needs no extra dependencies beyond those above
+# (numpy/scipy/matplotlib/torch). Its SewFactory template adapter also reads
+# the pattern templates under SewFactory/meta_infos/Patterns, so copy those
+# small JSON assets too. Run it with the Compose `pipeline` service, e.g.:
+#   docker compose run --rm pipeline generate-pattern --category dress --random --out /app/outputs/dress.json
+#   docker compose run --rm pipeline predict-image /app/outputs/photo.jpg --out /app/outputs/photo.pattern.json
+COPY --chown=appuser:appuser garment_pipeline ./garment_pipeline
+COPY --chown=appuser:appuser SewFactory/meta_infos ./SewFactory/meta_infos
 
 RUN mkdir -p /app/Sewformer/outputs /ckpts \
  && chown -R appuser:appuser /app /ckpts

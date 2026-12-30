@@ -244,3 +244,24 @@ def test_cli_generate_and_validate(tmp_path):
     svg = tmp_path / "p.svg"
     main(["export", str(out), "--format", "svg", "--out", str(svg)])
     assert svg.read_bytes().startswith(b"<svg")
+
+
+# --------------------------------------------------------------------- docker
+def test_docker_deployment_wiring():
+    """The pipeline must ship in the service image and be runnable via the
+    Compose `pipeline` service (CPU + GPU variants)."""
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / "Dockerfile").read_text()
+    assert "garment_pipeline ./garment_pipeline" in dockerfile
+    assert "SewFactory/meta_infos ./SewFactory/meta_infos" in dockerfile
+    assert "PYTHONPATH=/app" in dockerfile
+    compose = (root / "docker-compose.yml").read_text()
+    assert "pipeline:" in compose
+    assert 'profiles: ["pipeline"]' in compose
+    assert '"garment_pipeline"' in compose
+    assert "./outputs:/app/outputs" in compose
+    gpu = (root / "docker-compose.gpu.yml").read_text()
+    assert "pipeline:" in gpu
+    assert "sewformer:gpu" in gpu
+    ignore = (root / ".dockerignore").read_text()
+    assert "garment_pipeline/outputs" in ignore

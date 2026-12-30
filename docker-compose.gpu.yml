@@ -31,3 +31,25 @@ services:
               # `count: all` only on a multi-GPU machine.
               count: 1
               capabilities: [gpu]
+
+  # Same GPU reservation for the garment_pipeline batch CLI, e.g.:
+  #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm pipeline \
+  #       train-neuraltailor --steps 2000 --batch 8 --points 2048 --device cuda:0 --out /app/outputs/nt/ckpt.pth
+  # 8 GB VRAM guidance: Module 3 inference ~1-2 GB; Module 4 training at
+  # batch 8 x 2048 points (hidden 256) fits comfortably — raise --batch/
+  # --points only after checking `nvidia-smi` during a run.
+  pipeline:
+    build:
+      args:
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu124
+    image: sewformer:gpu
+    environment:
+      SEWFORMER_DEVICE: cuda:0
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

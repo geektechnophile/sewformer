@@ -18,6 +18,11 @@ Sewformer/data/sewfactory_sim
 Sewformer/data/smoke
 SewFactory/data_generator
 
+# garment_pipeline runtime I/O (bind-mounted as ./outputs at runtime;
+# generated datasets/checkpoints must never bake into the image)
+outputs
+garment_pipeline/outputs
+
 # Docs / editor files
 docs
 *.md

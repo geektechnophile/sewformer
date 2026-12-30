@@ -31,3 +31,37 @@ services:
     # Uncomment to persist CLI-inference outputs on the host:
     # volumes:
     #   - ./outputs:/app/Sewformer/outputs
+
+  # Unified garment pipeline CLI (garment_pipeline/): parametric patterns,
+  # synthetic datasets, image->pattern (Module 3), point-cloud->pattern
+  # training/inference (Module 4), validation/eval/export. It is a batch
+  # CLI, not a daemon, so it sits behind the "pipeline" profile and runs
+  # one command per invocation:
+  #   docker compose run --rm pipeline generate-pattern --category dress --random --out /app/outputs/dress.json
+  #   docker compose run --rm pipeline validate /app/outputs/dress.json
+  #   docker compose run --rm pipeline generate-dataset --out /app/outputs/synth --n 200
+  #   docker compose run --rm pipeline predict-image /app/outputs/photo.jpg --out /app/outputs/photo.pattern.json
+  #   docker compose run --rm pipeline train-neuraltailor --steps 2000 --batch 8 --points 2048 --out /app/outputs/nt/ckpt.pth
+  # GPU: add -f docker-compose.gpu.yml (same image, cuda device + GPU reserved).
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sewformer:local
+    profiles: ["pipeline"]
+    working_dir: /app
+    # Subcommand + flags are given after the service name, e.g.
+    # `docker compose run --rm pipeline validate /app/outputs/dress.json`.
+    command: ["python", "-m", "garment_pipeline", "--help"]
+    environment:
+      SEWFORMER_CHECKPOINT: /ckpts/checkpoint.pth
+      SEWFORMER_DEVICE: cpu
+      PYTHONPATH: /app
+    volumes:
+      - "${SEWFORMER_CKPT_HOST:-../hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth}:/ckpts/checkpoint.pth:ro"
+      # Host ./outputs <-> /app/outputs: inputs (photos, point clouds) and
+      # results (patterns, datasets, checkpoints) round-trip through here.
+      - ./outputs:/app/outputs
+    # The image HEALTHCHECK probes the HTTP service; disable it for batch runs.
+    healthcheck:
+      test: ["NONE"]
