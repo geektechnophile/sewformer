@@ -176,7 +176,24 @@ python train.py -c configs/local_smoke.yaml     # 1 epoch, batch 2 (CPU-friendly
 python -m pytest tests -q                       # regression tests for the local fixes
 ```
 
-## 5. Simulating predicted patterns (optional, Windows + Maya only)
+## 5. Unified garment pipeline (`garment_pipeline/`)
+
+A modular pipeline unifying SewFormer + SewFactory + Garment-Pattern-Generator + NeuralTailor behind one canonical pattern schema: parametric generator (top/skirt/dress/pants/sleeve/collar with seam allowances), synthetic dataset/bridge, real-checkpoint image→pattern adapter with post-processing, a from-scratch NeuralTailor-style point-cloud→pattern model, SVG/DXF/PNG/JSON exporters, and unified evaluation metrics (loop closure, seam L1/L2, edge chamfer, stitch F1, Pattern Accuracy Score).
+
+```bash
+python -m garment_pipeline generate-pattern --category dress --random --out dress.json
+python -m garment_pipeline validate dress.json
+python -m garment_pipeline export dress.json --format dxf --out dress.dxf
+python -m garment_pipeline generate-dataset --out data/synth --n 500
+python -m garment_pipeline predict-image photo.jpg --out photo.pattern.json   # real Sewformer checkpoint
+python -m garment_pipeline train-neuraltailor --steps 2000 --batch 8 --device cuda:0
+python -m garment_pipeline evaluate pred.json dress.json
+pytest garment_pipeline/tests/ -q
+```
+
+See [`garment_pipeline/README.md`](garment_pipeline/README.md) for the full architecture, schema, VRAM flags, and honest limitations (synthetic renders are flat panels, not cloth simulation; NeuralTailor-style model ships without pretrained weights).
+
+## 6. Simulating predicted patterns (optional, Windows + Maya only)
 
 Draping predicted patterns on a body with Maya/Qualoth (`SewFactory/data_generator/deepfashion_sim.py`) requires Autodesk Maya 2020 + Arnold + Qualoth on Windows and is **not** needed for inference or training. See [SewFactory/ReadMe.md](SewFactory/ReadMe.md).
 
