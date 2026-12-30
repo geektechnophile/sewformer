@@ -691,7 +691,8 @@ class GarmentDetrDataset(Dataset):
         similarity = similarity_matrix.detach().clone() if torch.is_tensor(similarity_matrix) else torch.as_tensor(similarity_matrix)
         if similarity.dim() == 3 and similarity.shape[0] == 1:
             similarity = similarity[0]  # accept batched (1, N, N) as well as (N, N)
-        free_mask = (torch.sigmoid(free_mask_logits.squeeze(-1)) > 0.5).flatten().cpu()
+        logits = free_mask_logits.detach() if torch.is_tensor(free_mask_logits) else torch.as_tensor(free_mask_logits)
+        free_mask = (torch.sigmoid(logits.squeeze(-1)) > 0.5).flatten()
         n_edges = similarity.shape[0]
         if not return_stitches:
             if free_mask.numel() != n_edges:

@@ -213,10 +213,24 @@ def _predict_from_bytes(image_bytes: bytes, filename: str, return_png: bool):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _run_prediction(data: bytes, filename: str, return_png: bool):
+    """Run a prediction, converting unexpected failures into a JSON 500
+    carrying the error message (instead of a bare 'Internal Server Error'),
+    so API callers can see what went wrong. The full traceback is still
+    logged server-side."""
+    try:
+        return _predict_from_bytes(data, filename, return_png)
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"prediction failed: {type(e).__name__}: {e}")
+
+
 @app.post("/predict")
 async def predict(image: UploadFile = File(...), return_png: bool = Query(False)):
     data = await image.read()
-    return _predict_from_bytes(data, image.filename or "image.jpg", return_png)
+    return _run_prediction(data, image.filename or "image.jpg", return_png)
 
 
 @app.post("/predict-base64")
@@ -225,7 +239,7 @@ def predict_base64(req: Base64Request, return_png: bool = Query(False)):
         data = base64.b64decode(req.image_b64, validate=True)
     except Exception:
         raise HTTPException(status_code=400, detail="image_b64 is not valid base64")
-    return _predict_from_bytes(data, req.filename, return_png)
+    return _run_prediction(data, req.filename, return_png)
 
 
 def main():

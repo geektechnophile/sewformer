@@ -80,6 +80,26 @@ def test_prediction_to_stitches_canonical_shape():
     assert stitches.shape == (2, 3)  # canonical (2, N), even for N=2 ambiguity cases
 
 
+def test_prediction_to_stitches_mixed_input_types():
+    # regression guard for the GPU-found device bug (2026-12-30): the stitch
+    # matcher built its keep-mask on CPU and crashed masked_fill against a
+    # CUDA similarity matrix. It must normalise tensor/array inputs of any
+    # provenance and place the mask on the similarity tensor's device.
+    # (The exact CUDA mismatch can't be reproduced on CPU-only machines;
+    # mixed input types exercise the same normalisation paths.)
+    import numpy as np
+
+    from data.dataset import GarmentDetrDataset
+
+    rng = np.random.default_rng(0)
+    n = 8
+    sim = rng.random((n, n), dtype=np.float32)
+    logits = rng.normal(size=(n, 1)).astype(np.float32)
+    for lg, sm in ((torch.tensor(logits), sim), (logits, torch.tensor(sim)), (logits, sim)):
+        out = GarmentDetrDataset.prediction_to_stitches(lg, sm, return_stitches=False)
+        assert out is None or (out.dtype == np.int64 and out.shape[0] == 2)
+
+
 def test_pad_to_square():
     from PIL import Image
 

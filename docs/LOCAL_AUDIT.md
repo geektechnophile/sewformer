@@ -275,3 +275,31 @@ machine-local `Sewformer/system.json` → `NN.pre-trained` in the yaml →
 `~` is expanded everywhere. The shipped `system.json` points at
 `~/ai-space/my-sewformer/hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth`;
 edit that one line for your machine (or use the flag/env var instead).
+
+## Addendum 2: CUDA device mismatch in stitch post-processing (found on first GPU run)
+
+First real-GPU deployment of the service returned HTTP 500 on every
+`/predict`: `RuntimeError: expected self and mask to be on the same
+device, but got mask on cpu and self on cuda:0` in
+`GarmentDetrDataset.prediction_to_stitches` (`data/dataset.py`). The
+free-edge mask was built with `.cpu()` and then used in `masked_fill`
+against the (CUDA) similarity matrix — invisible in CPU-only testing,
+fatal on GPU. The model forward itself was fine; only this CPU-bound
+post-processing assumed CPU tensors.
+
+Fixes:
+
+- `prediction_to_stitches`: both inputs normalised via `torch.as_tensor`
+  (tensor or array, any device), and the keep-mask is built on
+  `similarity.device`. The greedy loop already moved to CPU via
+  `torch.triu(...cpu())`.
+- `_get_norm_stats`: `torch.zeros(1)` → `torch.zeros_like(tmin)` (same
+  latent pattern in a training-stats helper).
+- `service.py`: unexpected prediction failures now return a JSON 500
+  (`{"detail": "prediction failed: ..."}`) with the traceback still
+  logged server-side, instead of a bare "Internal Server Error".
+
+Regression coverage: `test_prediction_to_stitches_mixed_input_types`
+(mixed tensor/array inputs; the exact CUDA mismatch cannot be
+reproduced on CPU-only machines and was verified by the reporter on
+GPU after the fix).
