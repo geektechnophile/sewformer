@@ -99,6 +99,19 @@ curl -F image=@photo.jpg http://localhost:8000/predict
 
 See [docs/SERVICE.md](docs/SERVICE.md) for base64/JSON calls, firewall and background-service setup.
 
+### Docker
+
+```bash
+docker compose up -d --build                                   # CPU
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build   # GPU (needs NVIDIA Container Toolkit)
+curl -F image=@photo.jpg http://localhost:8000/predict
+```
+
+The checkpoint is mounted from your local file (by default
+`../hugging-asset/Detr2d-..._checkpoint_37.pth` next to this repo; override
+with `SEWFORMER_CKPT_HOST=/path/to/checkpoint.pth`). See
+[docs/DOCKER.md](docs/DOCKER.md).
+
 ### Evaluating on SewFactory
 
 Requires the dataset configured in `system.json` (see §4):

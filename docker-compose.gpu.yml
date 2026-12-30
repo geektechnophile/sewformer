@@ -1,0 +1,23 @@
+# GPU override — use together with the base file:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# Requires on the host: an NVIDIA GPU + driver, Docker, and the
+# NVIDIA Container Toolkit (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/).
+# Verify afterwards with:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec sewformer \
+#       python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+services:
+  sewformer:
+    build:
+      args:
+        # CUDA 12.4 build of torch 2.5.1 (matches the CPU image's versions).
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu124
+    environment:
+      SEWFORMER_DEVICE: cuda:0
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

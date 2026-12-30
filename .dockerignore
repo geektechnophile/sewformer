@@ -1,0 +1,24 @@
+# VCS / local environments
+.git
+.venv
+venv
+
+# Python caches
+**/__pycache__
+*.py[cod]
+
+# Checkpoints are mounted at runtime, never baked into the image
+*.pth
+**/*.pth
+
+# Runtime output and bulk dataset directories (not needed to serve inference)
+Sewformer/outputs
+Sewformer/data/sewfactory
+Sewformer/data/sewfactory_sim
+Sewformer/data/smoke
+SewFactory/data_generator
+
+# Docs / editor files
+docs
+*.md
+.editorconfig

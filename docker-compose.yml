@@ -1,0 +1,33 @@
+# Sewformer inference service — see docs/DOCKER.md for full instructions.
+#
+# CPU quick start (the checkpoint default below matches the layout
+# <parent-of-repo>/hugging-asset/Detr2d-..._checkpoint_37.pth):
+#   docker compose up -d --build
+#
+# GPU (requires the NVIDIA Container Toolkit on the host):
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  sewformer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sewformer:local
+    container_name: sewformer
+    restart: unless-stopped
+    ports:
+      # Published on all host interfaces -> reachable from other services on
+      # this machine and from the LAN as http://<host-LAN-IP>:8000
+      - "8000:8000"
+    environment:
+      # Checkpoint file is bind-mounted read-only below (never baked in).
+      SEWFORMER_CHECKPOINT: /ckpts/checkpoint.pth
+      # CPU by default; the GPU override (docker-compose.gpu.yml) sets cuda:0.
+      # Remove this line entirely to auto-detect (cuda if available, else cpu).
+      SEWFORMER_DEVICE: cpu
+    volumes:
+      # Override the host path without editing this file, e.g.:
+      #   SEWFORMER_CKPT_HOST=/absolute/path/to/your/checkpoint.pth docker compose up -d
+      - "${SEWFORMER_CKPT_HOST:-../hugging-asset/Detr2d-V6-final-dif-ce-focal-schd-agp_checkpoint_37.pth}:/ckpts/checkpoint.pth:ro"
+    # Uncomment to persist CLI-inference outputs on the host:
+    # volumes:
+    #   - ./outputs:/app/Sewformer/outputs
